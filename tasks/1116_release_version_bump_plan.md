@@ -27,9 +27,12 @@ and lands it as a pull request that auto-merges once the required checks pass.
 - `.github/workflows/release.yml` (dist-generated, hand-adapted) runs `plan`, the builds, `sign`,
   `host`, `verify-draft`, `publish`, `publish-crate` and `announce` on a tag push, and `plan` (release-PR
   detection) plus `package-crate` on a pull request.
-- `main`'s protection (queried on the repository): required checks `ubuntu-latest`, `windows-latest`,
-  `apk`, `plan`, `package-crate`; a pull request is required (0 approving reviews); signed commits are
-  required; `enforce_admins` is false; auto-merge and squash merges are enabled. A bot cannot push to
+- `main`'s protection (queried on the repository on 2026-12-30): required checks `ubuntu-latest`,
+  `windows-latest`, `apk`, `plan`, `package-crate`; a pull request is required (0 approving reviews);
+  signed commits are required; `enforce_admins` is false; auto-merge and squash merges are enabled.
+  `required_status_checks.strict` is false live, while the one-time setup payload in
+  `CONTRIBUTING.md`'s `**Release automation setup**` sets `"strict": true` for the same check list
+  (`tasks/completed/913_single_pr_release_plan.md` records the same setting). A bot cannot push to
   `main` directly, and a squash merge into `main` is signed by GitHub.
 - A pull request opened with `GITHUB_TOKEN` starts no `pull_request` workflows, so its required checks
   would never report; a GitHub App installation token does start them.
@@ -91,14 +94,15 @@ jobs:
     runs-on: ubuntu-22.04
     environment: release-tagging      # branch main only; a workflow_run ref is main
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
 ```
 
 Steps:
 
 1. `actions/create-github-app-token` with `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` from
-   `release-tagging` (the pinned action `release-tag.yml` already uses).
+   `release-tagging` (the pinned action `release-tag.yml` already uses). Every `gh` step below and
+   the commit/push step set `env: GH_TOKEN: ${{ steps.app.outputs.token }}`, as `release-tag.yml`
+   does; `GITHUB_TOKEN` is never used.
 2. `actions/checkout` of `main` with that token.
 3. Set `released="${head_branch#v}"`; when `head_branch` does not match
    `^v[0-9]+\.[0-9]+\.[0-9]+$`, exit 0 (skip) with a notice. Then require a published, final release:
@@ -109,12 +113,18 @@ Steps:
    "bump-$released-to-$next"` exits 0. It runs before the push, so a re-run while the bump PR is open
    never pushes to the existing branch.
 6. `git checkout -b "bump-$released-to-$next"`, commit `Bump the main workspace version to $next after
-   the $released release` (body names the release run; no AI attribution), push the branch with the
-   App token. The branch commits are unsigned, which is fine: the branch is unprotected and the squash
-   merge into `main` is signed by GitHub.
+   the $released release` (body names the release run; no AI attribution) with the identity set inline
+   — `git -c user.name=fontaine-release-bot -c
+   user.email=fontaine-release-bot@users.noreply.github.com commit`, as `ci.yml`'s `gitci` does, since
+   `actions/checkout` configures no `user.name`/`user.email` — then push the branch with the App token.
+   The branch commits are unsigned, which is fine: the branch is unprotected and the squash merge into
+   `main` is signed by GitHub.
 7. `gh pr create --base main` with that subject as the title.
 8. `gh pr merge --auto --squash <branch>` — the required checks run on the PR because the App token
-   opened it, and the merge happens when they pass. If the App is refused auto-merge, the job fails
+   opened it, and the merge happens when they pass and the PR is up to date: with `strict` protection,
+   a push to `main` during the checks leaves the bump PR out of date and the auto-merge idle, and step
+   5's guard makes a re-run exit 0, so recovery is `gh pr update-branch <branch>` (documented in
+   `CONTRIBUTING.md`'s `### Failure recovery`). If the App is refused auto-merge, the job fails
    visibly with the PR open.
 
 `release-prepare.sh` needs no change: on the normal path the manifest already reads the released
@@ -135,7 +145,9 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
    stating the contract and the exit codes in the style of `release-prepare.sh`.
 2. Add `.github/workflows/release-bump.yml` per Design, reusing the pinned action SHAs from
    `release-tag.yml` so `.github/scripts/check-pinned-actions.sh` stays green, and a header comment in
-   the style of the other hand-written workflows.
+   the style of the other hand-written workflows. The commit sets its identity inline (`git -c
+   user.name=fontaine-release-bot -c user.email=fontaine-release-bot@users.noreply.github.com commit`,
+   the `ci.yml` `gitci` pattern); the runner has no configured git identity.
 3. Add `release-bump.sh` cases to the `Release signing` step of `.github/workflows/ci.yml` (Linux only,
    in the `check` job), beside the `release-prepare.sh` cases and reusing `mk_tree`, the stubbed `cargo`
    and `rv`/`rv_code`. Build each fixture with a `mk_tree` plus a `docs/terminal.md` carrying the
@@ -152,13 +164,18 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 4. Update `CONTRIBUTING.md`: `### What the steps do` (the bump after the release), `### Cutting a
    release` (one checklist item: the bump PR merged), `**Release automation setup**` (the App gains
    `Pull requests: read/write`), the environments table (`release-tagging` is also named by
-   `release-bump.yml`), and the sentence under that table (`release-tag.yml`'s `tag` job and
-   `release-bump.yml`'s `bump` job name `release-tagging`).
+   `release-bump.yml`), the sentence under that table (`release-tag.yml`'s `tag` job and
+   `release-bump.yml`'s `bump` job name `release-tagging`), the `## Build and test` parenthetical
+   (lines 33-34) widened to also name the release-bump fixtures, and a `### Failure recovery` bullet:
+   when `main` moves during the bump PR's checks, the PR goes out of date and auto-merge goes idle, so
+   run `gh pr update-branch <branch>` (or "Update branch" on the PR) and auto-merge re-fires; re-running
+   the bump workflow does not help, it exits 0 while the PR is open.
 5. Update `tasks/design/platforms.md` `## Releases` with one sentence on the bump, and in
    `tasks/fontaine_harness_plan.md`: add `.github/workflows/release-bump.yml` beside the other
-   workflows and `release-bump.sh` to the `.github/scripts/` list in `### Workspace layout`, and append
-   one dated line at the end of `### Build and release` (after the 2026-12-30 (#1117) line) recording
-   the automated bump and superseding that line's hand bump.
+   workflows and `release-bump.sh` to the `.github/scripts/` list in `### Workspace layout`, widen the
+   "Release signing" parenthetical in the `ci.yml` entry (line 214) to also name the release-bump
+   fixtures, and append one dated line at the end of `### Build and release` (after the 2026-12-30
+   (#1117) line) recording the automated bump and superseding that line's hand bump.
 6. Add one bullet to `CHANGELOG.md` under `## [Unreleased]` → `### Fixed` → `#### Build and release`.
 
 ## Files to Modify
@@ -199,10 +216,12 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 ## Documentation
 
 - `CONTRIBUTING.md` — the release steps and the one-time release-automation setup gain the bump job
-  and the App's `Pull requests: read/write` permission.
+  and the App's `Pull requests: read/write` permission; `## Build and test` names the release-bump
+  fixtures; `### Failure recovery` gains the out-of-date bump PR recovery.
 - `tasks/design/platforms.md` — one sentence in `## Releases`.
 - `tasks/fontaine_harness_plan.md` — the `.github/` map in `### Workspace layout` gains the workflow
-  and the script, and one dated `## Decisions` line in `### Build and release`.
+  and the script, its `ci.yml` entry's "Release signing" parenthetical names the release-bump
+  fixtures, and one dated `## Decisions` line in `### Build and release`.
 - `CHANGELOG.md` — one bullet under `## [Unreleased]`.
 
 ## Testing Strategy
