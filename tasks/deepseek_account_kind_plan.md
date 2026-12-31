@@ -98,8 +98,9 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   `ModelFacts` from the same spec with all four `Pricing` rates doubled (`Pricing` is
   `#[non_exhaustive]`; build it with `Pricing::new(input, output).with_cache_read(..)`
   `.with_cache_write(..)`), backed by a once-built (`OnceLock`) clone of `Catalog::builtin()`
-  whose `deepseek` vendor rows are all doubled — so a reply that names a different id than the
-  request still prices at the tier. For an id the catalog does not list, both sets are
+  whose `deepseek` vendor rows are all doubled — the peak facts bind the spec's own id, so a peak
+  request whose id resolves only through the catalog's snapshot rule is priced from the doubled
+  catalog. For an id the catalog does not list, both sets are
   `ModelFacts::default()` (no price, no facts), preserving the "unlisted id stays unlisted"
   behavior.
 
@@ -195,7 +196,7 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 
 - `docs/providers.md`: add a `deepseek` comparison row (Service `DeepSeek API`, Wire `Chat
   Completions`, Endpoint `https://api.deepseek.com`, Credential required, Pricing priced, Notable
-  `thinking_off`) in registry order, a `## \`deepseek\`` section with a minimal TOML example, and
+  think off on forced calls) in registry order, a `## \`deepseek\`` section with a minimal TOML example, and
   an "Easily confused choices" bullet:
   `deepseek` or `openai-compatible` at DeepSeek (only `deepseek` prices and gets catalog facts).
   The `## \`deepseek\`` section also says the kind prices DeepSeek's documented peak/off-peak
@@ -281,3 +282,13 @@ no unit test can stand in for, and a wrong price would otherwise be silent.
 - AFK: 2026-12-31 — Chinese public holidays are not accounted for in DeepSeek's peak/off-peak
   pricing: a weekday holiday inside a peak window is priced at the peak rate. DeepSeek publishes
   no holiday feed and the API reports no tier.
+
+## Open Questions
+
+- (requires user judgment) The telemetry cost path recomputes every exported cost from the
+  built-in catalog by `(provider, model)` and cannot see the peak/off-peak tier, so OTel reports
+  half the real cost during peak hours while the ledger reports the full figure. Whether this
+  plan should also fix that path — either share the peak/off-peak rule with
+  `providers::listed_price` so `span_bridge::cost_usd` evaluates the tier for the `deepseek`
+  vendor at export time, or carry the billed cost (or the tier) on the span for `cost_usd` to
+  prefer over its catalog lookup — and say so in the `docs/telemetry.md` bullet.
