@@ -145,6 +145,7 @@ pub fn env_with(scope: Arc<Scope>, gate: Arc<dyn ToolGate>) -> BuiltinEnv {
         },
         webfetch: WebfetchConfig::default(),
         websearch: None,
+        email: None,
         searxng: Default::default(),
         network: Default::default(),
         jobs: Default::default(),

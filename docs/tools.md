@@ -23,6 +23,7 @@ result passes one post-call step before the model sees it.
 | `monitor` | arbitrary | Runs a command in the background and delivers each line it prints as a [notification](#monitor). On Windows only with Git Bash. Arguments: `command`, `description` and an optional `timeout_secs` (no default). The main conversation and subagents; each monitor belongs to the agent that started it. |
 | `webfetch` | arbitrary | Fetches one web page. |
 | `websearch` | arbitrary | Searches the web through the backend set in [`[websearch]`](configuration.md#websearch); registered when one is configured, or by default when `docker` or `podman` is installed. Arguments: `query`, `allowed_domains`, `blocked_domains`. |
+| `send_email` | arbitrary | Sends an email through [`[email]`](configuration.md#email): Gmail via the Gmail API (`gmail.send` scope) or an SMTP relay. Arguments: `to`, `cc`, `bcc`, `subject`, `body`, optional `html`; at most 50 recipients, `subject` at most 500 characters, `body` and `html` each at most 4,096 bytes, no attachments. Registered only when `[email]` is set; root-only (a subagent never gets it), guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`, denied in `dontAsk` and when a headless run cannot ask — `allow = ["send_email"]` lifts the prompt in headless. |
 | `list_mcp_resources` | arbitrary | Lists the resources of every connected [MCP server](mcp.md#resources) that declared the resources capability: one line per resource with its server, uri, name, description and mime type, or an explanation when none did. Always registered; the result is the server's cached listing, read with no per-call server request, but it is server-declared text, so it takes the same gate as every other MCP surface. |
 | `read_mcp_resource` | arbitrary | Reads one [MCP resource](mcp.md#resources) through the server that offers it. Arguments: `server` (from `list_mcp_resources`), `uri`. Text contents come back as text; a blob is noted by its mime type and size. A result over the MCP output limit is saved to a file whose path the result names. Always registered; the content is server-controlled, untrusted data and passes the result scanner like any tool result. |
 | `agent` | arbitrary | Starts a [subagent](agents.md) and returns its id at once; the report arrives later as a notification. Its `model` argument takes a [role](configuration.md#modelsroles) name, and the description lists the session's roles. |
@@ -672,6 +673,36 @@ that `base_url` answers can be satisfied by whichever container holds the addres
 removes it.
 
 Provider-native search is outside the [guardian](guardian.md) and the result scanner.
+
+## Email
+
+`send_email` sends one message through the provider set in [`[email]`](configuration.md#email):
+
+- **Gmail** through the Gmail API, with the send-only `https://www.googleapis.com/auth/gmail.send`
+  scope. The signed-in account must match `from`, or `from` must be one of its verified `SendAs`
+  aliases; a message goes over HTTPS through the ordinary [`[network]`](configuration.md#network)
+  client.
+- **SMTP** to any relay: TLS from the first byte (`implicit`), a `STARTTLS` upgrade, or an
+  opt-in plaintext connection, with `AUTH PLAIN` or `AUTH LOGIN` when `username` is set. The
+  relay's chain is trusted against the bundled Mozilla roots plus `[network] ca_bundle`, never the
+  system store.
+
+`[email]` is user file or `--settings` only, so a repository cannot pick the provider or the relay.
+No password, token or client secret lives in a settings file or an environment variable: the
+credential is stored in `credentials.toml`, written by `fontaine email login gmail` or
+`fontaine email password`. The whole call is gated: `send_email` is an arbitrary tool with no fast
+path, so in `auto` and `afk` the guardian judges every call, in `manual` and `acceptEdits` the
+approval prompt shows the recipients and subject, and in `dontAsk` and in a headless run that
+cannot ask the call is denied; `allow = ["send_email"]` in user settings lifts the prompt in
+headless. The tool is root-only, so a subagent never gets it.
+
+The guardian sees the recipients, subject and body whole, with `body` and `html` each capped at
+4 KiB by the tool. There are no attachments, so a longer report does not leave through email.
+
+For reading, threads and drafts the official Gmail MCP server covers the inbox surface; Resend is
+the hosted path for transactional mail, and a one-off send from a shell can use
+`curl smtps://smtp.example.com`. The built-in tool is the one portable, skill-facing name for
+sending from a Fontaine session.
 
 ## Advisor
 

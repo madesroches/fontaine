@@ -9,6 +9,7 @@ pub mod command_shell;
 pub mod descriptor;
 pub mod display;
 pub use crate::{error_chain, lock};
+pub mod email;
 pub mod gate;
 pub mod git_bash;
 pub mod guarded;

@@ -787,6 +787,38 @@ pub const KEYS: &[KeyRow] = &[
         .websearch
         .timeout_secs
         .to_string()),
+    row!("email.provider", Scalar, |c, _| {
+        c.email
+            .provider()
+            .map_or_else(|| "unset".to_string(), |p| p.as_str().to_string())
+    }),
+    row!("email.from", Scalar, |c, _| opt(c.email.from.as_deref())),
+    row!("email.host", Scalar, |c, _| opt(c.email.host.as_deref())),
+    row!("email.port", Scalar, |c, _| {
+        if c.email.present {
+            c.email.port().to_string()
+        } else {
+            "unset".to_string()
+        }
+    }),
+    row!("email.tls", Scalar, |c, _| {
+        if c.email.present {
+            c.email.tls().as_str().to_string()
+        } else {
+            "unset".to_string()
+        }
+    }),
+    row!("email.username", Scalar, |c, _| opt(c
+        .email
+        .username
+        .as_deref())),
+    row!("email.timeout_secs", Scalar, |c, _| {
+        if c.email.present {
+            c.email.timeout_secs().to_string()
+        } else {
+            "unset".to_string()
+        }
+    }),
     row!("env", Map, |c, _| names(c.env.keys())),
     row!("keybindings", Map, |c, _| entries(c.keybindings.len())),
 ];
@@ -993,6 +1025,7 @@ mod tests {
             settings_file: None,
             cli_rules: Default::default(),
             env: &|_| None,
+            email_credentials: true,
         })
         .unwrap();
         let shown = effective("env", &config);

@@ -84,6 +84,10 @@ impl NetworkSettings {
                 roots
             }
         };
+        let ca_bundle_der = match &self.ca_bundle {
+            None => Vec::new(),
+            Some(path) => pem_certificates(&read("ca_bundle", path)?),
+        };
 
         let identity = match (&self.client_cert, &self.client_key) {
             (None, None) => None,
@@ -134,9 +138,36 @@ impl NetworkSettings {
         Ok(LoadedNetwork {
             proxies,
             roots,
+            ca_bundle_der,
             identity,
         })
     }
+}
+
+/// The DER bytes of every `CERTIFICATE` block in a PEM file, for the clients that build their
+/// own trust store from rustls (the SMTP client) instead of reqwest's.
+fn pem_certificates(pem: &[u8]) -> Vec<Vec<u8>> {
+    use base64::Engine as _;
+    let text = String::from_utf8_lossy(pem);
+    let mut out = Vec::new();
+    let mut rest = text.as_ref();
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    while let Some(at) = rest.find(BEGIN) {
+        let after = &rest[at + BEGIN.len()..];
+        let Some(end) = after.find(END) else {
+            break;
+        };
+        let body: String = after[..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(body) {
+            out.push(der);
+        }
+        rest = &after[end + END.len()..];
+    }
+    out
 }
 
 fn read(key: &'static str, path: &Path) -> Result<Vec<u8>, NetworkError> {
@@ -157,6 +188,8 @@ fn is_encrypted(key_pem: &[u8]) -> bool {
 pub struct LoadedNetwork {
     proxies: Vec<reqwest::Proxy>,
     roots: Vec<reqwest::Certificate>,
+    /// The `ca_bundle` certificates as DER, for the rustls clients that build their own store.
+    ca_bundle_der: Vec<Vec<u8>>,
     identity: Option<reqwest::Identity>,
 }
 
@@ -172,6 +205,31 @@ impl LoadedNetwork {
             Some(identity) => builder.identity(identity.clone()),
             None => builder,
         }
+    }
+
+    /// The trust store an SMTP connection uses: the bundled Mozilla roots plus `ca_bundle`,
+    /// never the system store HTTPS uses. Built with the `aws-lc-rs` provider explicitly, because
+    /// `iroh`'s `ring` sits in the same build graph and `ClientConfig::builder()` panics on two
+    /// providers.
+    pub fn smtp_client_config(&self) -> Result<std::sync::Arc<rustls::ClientConfig>, NetworkError> {
+        let mut roots = rustls::RootCertStore::empty();
+        for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            // A root the store already refuses adds nothing: the bundled set is trusted as
+            // shipped, and one bad entry must not stop every send.
+            let _ = roots.add(rustls::pki_types::CertificateDer::from(der.to_vec()));
+        }
+        for der in &self.ca_bundle_der {
+            roots
+                .add(rustls::pki_types::CertificateDer::from(der.clone()))
+                .map_err(|source| NetworkError::SmtpRoot { source })?;
+        }
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|source| NetworkError::SmtpRoot { source })?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(std::sync::Arc::new(config))
     }
 }
 
@@ -203,6 +261,10 @@ pub enum NetworkError {
     Proxy {
         key: &'static str,
         source: reqwest::Error,
+    },
+    /// A `ca_bundle` certificate the SMTP trust store refused.
+    SmtpRoot {
+        source: rustls::Error,
     },
     HalfIdentity,
     NoProxyWithoutProxy,
@@ -244,6 +306,7 @@ impl fmt::Display for NetworkError {
             NetworkError::NoProxyWithoutProxy => {
                 f.write_str("no_proxy is set but neither https_proxy nor http_proxy is")
             }
+            NetworkError::SmtpRoot { .. } => f.write_str("ca_bundle: unusable for the SMTP client"),
         }
     }
 }
@@ -255,6 +318,7 @@ impl std::error::Error for NetworkError {
             NetworkError::Pem { source, .. }
             | NetworkError::IdentityMismatch { source, .. }
             | NetworkError::Proxy { source, .. } => Some(source),
+            NetworkError::SmtpRoot { source } => Some(source),
             _ => None,
         }
     }

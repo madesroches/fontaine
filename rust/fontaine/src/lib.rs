@@ -4,6 +4,7 @@ mod auto_mode;
 mod claude_compat;
 pub mod cli;
 mod doctor_cmd;
+mod email_cmd;
 pub mod headless;
 mod json_line;
 mod mcp_cmd;
@@ -101,6 +102,17 @@ fn resolve_dirs(host: &Host) -> Result<Dirs, ConfigError> {
 }
 
 fn load_params<'a>(cli: &'a Cli, host: &'a Host, dirs: &'a Dirs) -> LoadParams<'a> {
+    load_params_with(cli, host, dirs, true)
+}
+
+/// [`load_params`], with `[email]`'s stored credential resolved or not: the `fontaine email …`
+/// commands load `[network]` and the `[email]` shape while the credential they write is missing.
+fn load_params_with<'a>(
+    cli: &'a Cli,
+    host: &'a Host,
+    dirs: &'a Dirs,
+    email_credentials: bool,
+) -> LoadParams<'a> {
     LoadParams {
         launch_dir: &host.cwd,
         config_dir: &dirs.config,
@@ -112,6 +124,7 @@ fn load_params<'a>(cli: &'a Cli, host: &'a Host, dirs: &'a Dirs) -> LoadParams<'
             afk_temperature_ceiling: cli.afk_temperature_ceiling,
         },
         env: &*host.env,
+        email_credentials,
     }
 }
 
@@ -458,6 +471,12 @@ fn dispatch_subcommand(args: Vec<OsString>, host: &mut Host) -> ControlFlow<Exit
     // itself, where a command needs them.
     if let Some(cli::Command::Mcp(args)) = &cli.command {
         return ControlFlow::Break(mcp_cmd::run(&cli, args, host, sink.as_ref()));
+    }
+
+    // `email` writes the very credential `[email]`'s check resolves, so it loads the settings
+    // itself with that check skipped.
+    if let Some(cli::Command::Email(args)) = &cli.command {
+        return ControlFlow::Break(email_cmd::run(&cli, args, host));
     }
 
     // Doctor loads the settings itself, so that a failure to load is part of what it reports.
@@ -1312,6 +1331,7 @@ mod trust_tests {
             settings_file: None,
             cli_rules: Default::default(),
             env: &env,
+            email_credentials: true,
         })
         .unwrap();
         assert_eq!(trust_summary(&config).hooks, 2);

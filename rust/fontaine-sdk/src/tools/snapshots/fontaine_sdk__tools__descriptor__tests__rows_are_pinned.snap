@@ -17,6 +17,7 @@ grep risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["Gre
 lsp risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["LSP"] kind=Search
 webfetch risk=Arbitrary path_free=false destructive=Always specifier=Domain claude=["WebFetch"] kind=Fetch
 websearch risk=Arbitrary path_free=false destructive=Always specifier=None claude=["WebSearch"] kind=Fetch
+send_email risk=Arbitrary path_free=true destructive=Always specifier=None claude=[] kind=Other
 agent risk=Arbitrary path_free=false destructive=Always specifier=Name claude=["Agent", "Task"] kind=Other
 skill risk=ReadOnly path_free=true destructive=Never specifier=Name claude=["Skill"] kind=Other
 send_message risk=Arbitrary path_free=false destructive=Always specifier=None claude=["SendMessage"] kind=Other

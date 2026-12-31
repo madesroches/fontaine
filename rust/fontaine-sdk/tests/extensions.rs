@@ -451,6 +451,7 @@ fn skills(w_setup: impl FnOnce(&World)) -> Skills {
         results: Arc::new(fontaine_sdk::tools::result_pipeline::ResultPipeline::new()),
         hide_mcp_names: false,
         websearch: None,
+        email: None,
         searxng: Default::default(),
         jobs: Default::default(),
         shell_cwd: shell_cwd.clone(),
@@ -949,4 +950,18 @@ async fn a_variable_in_a_path_rule_lends_nothing_and_warns_once() {
     assert_eq!(s.rig.approver.warnings.lock().unwrap().len(), 1);
     let file = s.rig.world.config.join("skills/reader/data.txt");
     assert!(!allowed(&s.rig.check("read", json!({"path": file})).await));
+}
+
+#[test]
+fn a_user_skill_may_name_the_fontaine_only_send_email_tool() {
+    let w = World::new();
+    user_skill(
+        &w,
+        "mailer",
+        "---\nname: mailer\ndescription: Sends the report\nallowed-tools: send_email\n---\nbody",
+    );
+    let ext = load_for(&w, &[]).unwrap();
+    let skill = ext.skill("mailer").expect("the skill loaded");
+    assert_eq!(skill.allowed_tools.len(), 1);
+    assert_eq!(skill.allowed_tools[0].to_string(), "send_email");
 }

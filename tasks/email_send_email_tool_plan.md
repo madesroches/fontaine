@@ -474,6 +474,16 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   a token refresh at startup. A missing credential is already exit 2 at load; a dead grant surfaces
   on the first send (error result + one warning) or on a refresh.
 
+## Decisions
+
+- 2026-12-31: Implementation: The `[email]` configuration and credential tests live in
+  `rust/fontaine-sdk/tests/email.rs` beside the Gmail, SMTP and sign-in tests rather than spread
+  across `tests/config.rs`, `tests/scope.rs`, `tests/credentials.rs` and `tests/credentials_oauth.rs`;
+  the token-source email-slot tests are in `tests/token_source.rs` as planned.
+- 2026-12-31: Implementation: The headless and AFK 535-warning tests add `rcgen`, `rustls` and
+  `tokio-rustls` to the `fontaine` crate's dev-dependencies (all already workspace dependencies) so
+  the fake refusing relay can present a certificate trusted through `[network] ca_bundle`.
+
 ## Documentation
 
 - `docs/tools.md`: a built-in tools table row for `send_email` (arguments, limits, root-only, the

@@ -1,0 +1,469 @@
+//! A small SMTP submission client: connect, implicit TLS or `STARTTLS`, `EHLO`, `AUTH PLAIN` or
+//! `AUTH LOGIN`, `MAIL FROM`, one `RCPT TO` per recipient, `DATA` with dot-stuffing, `QUIT`.
+//!
+//! The trust store is the bundled Mozilla roots plus `[network] ca_bundle`, never the system
+//! store: a relay signed by a private CA needs `ca_bundle`.
+
+use std::fmt;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+
+use super::mime::{Built, Mailbox};
+use super::{Failure, Secret};
+use crate::tools::error_chain::chain;
+
+/// How the connection is encrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTls {
+    /// TLS from the first byte (port 465).
+    Implicit,
+    /// Plain until `STARTTLS`, then TLS (port 587).
+    Starttls,
+    /// Never encrypted; only for a relay that takes no credentials.
+    Plaintext,
+}
+
+/// Everything an SMTP submission needs. Not `Debug`-derived: it holds the password.
+#[derive(Clone)]
+pub struct SmtpSettings {
+    pub host: String,
+    pub port: u16,
+    pub tls: SmtpTls,
+    pub username: Option<String>,
+    pub password: Option<Secret>,
+    /// The trust store: the bundled Mozilla roots plus `ca_bundle`.
+    pub trust: Arc<rustls::ClientConfig>,
+}
+
+impl fmt::Debug for SmtpSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpSettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("username", &self.username)
+            .field("password", &self.password)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A trust store that trusts nothing, for the tests that never reach a TLS handshake.
+#[cfg(test)]
+pub fn test_trust() -> Arc<rustls::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("the provider supports the default protocol versions")
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth(),
+    )
+}
+
+/// Why a submission did not complete.
+#[derive(Debug)]
+pub enum SmtpError {
+    Io(io::Error),
+    /// The TLS handshake failed (tokio-rustls reports it as an I/O error).
+    Tls(io::Error),
+    /// The relay's name is not a valid TLS server name.
+    ServerName(String),
+    /// The relay advertised no AUTH mechanism this client speaks.
+    NoAuthMechanism,
+    /// `STARTTLS` was asked of a connection that is already encrypted.
+    NotPlaintext,
+    /// The relay answered `code` to `command` with `text`.
+    Reply {
+        code: u16,
+        text: String,
+        command: &'static str,
+    },
+    /// The connection ended while waiting for a reply.
+    Closed(&'static str),
+    Timeout,
+}
+
+impl fmt::Display for SmtpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SmtpError::Io(e) => write!(f, "the connection failed: {}", chain(e)),
+            SmtpError::Tls(e) => write!(f, "the TLS handshake failed: {}", chain(e)),
+            SmtpError::ServerName(name) => write!(f, "`{name}` is not a valid TLS server name"),
+            SmtpError::NoAuthMechanism => f.write_str(
+                "the relay advertises neither AUTH PLAIN nor AUTH LOGIN, so the username cannot be sent",
+            ),
+            SmtpError::NotPlaintext => {
+                f.write_str("STARTTLS was asked of a connection that is already encrypted")
+            }
+            SmtpError::Reply {
+                code,
+                text,
+                command,
+            } => write!(f, "the relay answered {code} to {command}: {text}"),
+            SmtpError::Closed(command) => {
+                write!(f, "the relay closed the connection while answering {command}")
+            }
+            SmtpError::Timeout => f.write_str("the relay did not answer in time"),
+        }
+    }
+}
+
+impl std::error::Error for SmtpError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SmtpError::Io(e) => Some(e),
+            SmtpError::Tls(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// A connection that is either plain TCP or wrapped in TLS.
+enum Conn {
+    Plain(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            Conn::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Conn::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            Conn::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            Conn::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            Conn::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+/// The longest reply line accepted, so a hostile or broken relay cannot grow the buffer forever.
+const MAX_REPLY_BYTES: usize = 4096;
+
+/// Sends one built message. Returns `None`: SMTP has no message id to report.
+pub(crate) async fn send(
+    settings: &SmtpSettings,
+    from: &Mailbox,
+    built: &Built,
+    timeout: Duration,
+) -> Result<Option<String>, Failure> {
+    match tokio::time::timeout(timeout, submit(settings, from, built)).await {
+        Ok(Ok(())) => Ok(None),
+        Ok(Err(e)) => Err(classify(e)),
+        Err(_) => Err(Failure::Timeout(format!(
+            "the SMTP send to {}:{} timed out after {}s",
+            settings.host,
+            settings.port,
+            timeout.as_secs()
+        ))),
+    }
+}
+
+/// The error kinds the tool's message distinguishes: a refused password, a network failure, and
+/// everything else the relay said.
+fn classify(error: SmtpError) -> Failure {
+    match error {
+        SmtpError::Reply { code: 535, .. } => Failure::RejectedPassword,
+        SmtpError::Io(_) | SmtpError::Tls(_) | SmtpError::ServerName(_) => Failure::Network(
+            format!("the SMTP connection to the relay failed: {}", chain(&error)),
+        ),
+        SmtpError::Timeout => Failure::Timeout("the relay did not answer in time".to_string()),
+        other => Failure::Other(format!("the SMTP send failed: {other}")),
+    }
+}
+
+async fn submit(settings: &SmtpSettings, from: &Mailbox, built: &Built) -> Result<(), SmtpError> {
+    let stream = TcpStream::connect((settings.host.as_str(), settings.port))
+        .await
+        .map_err(SmtpError::Io)?;
+    let conn = match settings.tls {
+        SmtpTls::Implicit => Conn::Tls(Box::new(tls_connect(settings, stream).await?)),
+        SmtpTls::Starttls | SmtpTls::Plaintext => Conn::Plain(stream),
+    };
+    let mut session = Session {
+        reader: BufReader::new(conn),
+    };
+    session.expect(220, "the greeting").await?;
+    let ehlo = format!("EHLO {}", greeting_domain(from));
+    let mut capabilities = session.command(&ehlo, 250).await?.1;
+    if settings.tls == SmtpTls::Starttls {
+        if !advertises(&capabilities, "STARTTLS") {
+            return Err(SmtpError::Reply {
+                code: 0,
+                text: "the relay does not advertise STARTTLS".to_string(),
+                command: "EHLO",
+            });
+        }
+        session.command("STARTTLS", 220).await?;
+        let plain = session.reader.into_inner();
+        let Conn::Plain(stream) = plain else {
+            return Err(SmtpError::NotPlaintext);
+        };
+        session = Session {
+            reader: BufReader::new(Conn::Tls(Box::new(tls_connect(settings, stream).await?))),
+        };
+        capabilities = session.command(&ehlo, 250).await?.1;
+    }
+    if let Some(username) = &settings.username {
+        authenticate(&mut session, &capabilities, username, settings).await?;
+    }
+    session
+        .command(&format!("MAIL FROM:<{}>", from.addr()), 250)
+        .await?;
+    for recipient in &built.envelope {
+        session
+            .command(&format!("RCPT TO:<{recipient}>"), 250)
+            .await?;
+    }
+    session.command("DATA", 354).await?;
+    session.write_data(&built.without_bcc).await?;
+    session.expect(250, "the message").await?;
+    // A relay that has the message may still drop the connection on QUIT; that loses nothing.
+    let _ = session.command("QUIT", 221).await;
+    Ok(())
+}
+
+/// The name the client gives in `EHLO`: the sender's domain, never an address.
+fn greeting_domain(from: &Mailbox) -> &str {
+    from.domain()
+}
+
+fn advertises(capabilities: &str, keyword: &str) -> bool {
+    capabilities
+        .lines()
+        .any(|line| line.trim_start().to_ascii_uppercase().starts_with(keyword))
+}
+
+/// The AUTH mechanisms the relay's `EHLO` reply names.
+fn auth_mechanisms(capabilities: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in capabilities.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words
+            .first()
+            .is_some_and(|w| w.eq_ignore_ascii_case("AUTH"))
+        {
+            out.extend(words[1..].iter().map(|w| w.to_ascii_uppercase()));
+        }
+    }
+    out
+}
+
+async fn authenticate(
+    session: &mut Session,
+    capabilities: &str,
+    username: &str,
+    settings: &SmtpSettings,
+) -> Result<(), SmtpError> {
+    let password = settings.password.as_ref().map(Secret::expose).unwrap_or("");
+    let mechanisms = auth_mechanisms(capabilities);
+    if mechanisms.iter().any(|m| m == "PLAIN") {
+        let payload = STANDARD.encode(format!("\0{username}\0{password}"));
+        session
+            .command(&format!("AUTH PLAIN {payload}"), 235)
+            .await?;
+        return Ok(());
+    }
+    if mechanisms.iter().any(|m| m == "LOGIN") {
+        session.command("AUTH LOGIN", 334).await?;
+        // The replies carry base64 prompts, not data this client reads.
+        session.command(&STANDARD.encode(username), 334).await?;
+        session.command(&STANDARD.encode(password), 235).await?;
+        return Ok(());
+    }
+    Err(SmtpError::NoAuthMechanism)
+}
+
+struct Session {
+    reader: BufReader<Conn>,
+}
+
+impl Session {
+    /// Writes one command line and checks the reply code.
+    async fn command(&mut self, line: &str, expect: u16) -> Result<(u16, String), SmtpError> {
+        let name = command_name(line);
+        self.reader
+            .write_all(format!("{line}\r\n").as_bytes())
+            .await
+            .map_err(SmtpError::Io)?;
+        self.reader.flush().await.map_err(SmtpError::Io)?;
+        self.expect(expect, name).await
+    }
+
+    async fn expect(
+        &mut self,
+        expect: u16,
+        command: &'static str,
+    ) -> Result<(u16, String), SmtpError> {
+        let (code, text) = self.read_reply(command).await?;
+        if code != expect && !(expect == 250 && (code == 250 || code == 251)) {
+            return Err(SmtpError::Reply {
+                code,
+                text,
+                command,
+            });
+        }
+        Ok((code, text))
+    }
+
+    /// One reply, possibly multi-line: `250-` continues and `250 ` ends.
+    async fn read_reply(&mut self, command: &'static str) -> Result<(u16, String), SmtpError> {
+        let mut text = String::new();
+        let mut total = 0usize;
+        loop {
+            let mut line = String::new();
+            let read = self
+                .reader
+                .read_line(&mut line)
+                .await
+                .map_err(SmtpError::Io)?;
+            if read == 0 {
+                return Err(SmtpError::Closed(command));
+            }
+            total += line.len();
+            if total > MAX_REPLY_BYTES {
+                return Err(SmtpError::Reply {
+                    code: 0,
+                    text: "the reply is too long".to_string(),
+                    command,
+                });
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            let (code, rest) = match line.split_once([' ', '-']) {
+                Some((code, rest)) => (code, rest),
+                None => (line, ""),
+            };
+            let Ok(code) = code.parse::<u16>() else {
+                return Err(SmtpError::Reply {
+                    code: 0,
+                    text: format!("unexpected reply `{line}`"),
+                    command,
+                });
+            };
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(rest);
+            if !line.as_bytes().get(3).is_some_and(|b| *b == b'-') {
+                return Ok((code, text));
+            }
+        }
+    }
+
+    /// The message body with every leading dot doubled, ended by the `<CRLF>.<CRLF>` terminator.
+    async fn write_data(&mut self, message: &str) -> Result<(), SmtpError> {
+        // The message already ends in the CRLF the terminator's dot follows; writing it twice
+        // would add a blank line the sender never wrote.
+        let message = message.strip_suffix("\r\n").unwrap_or(message);
+        for line in message.split("\r\n") {
+            if let Some(rest) = line.strip_prefix('.') {
+                self.reader.write_all(b".").await.map_err(SmtpError::Io)?;
+                self.reader
+                    .write_all(rest.as_bytes())
+                    .await
+                    .map_err(SmtpError::Io)?;
+            } else {
+                self.reader
+                    .write_all(line.as_bytes())
+                    .await
+                    .map_err(SmtpError::Io)?;
+            }
+            self.reader
+                .write_all(b"\r\n")
+                .await
+                .map_err(SmtpError::Io)?;
+        }
+        self.reader
+            .write_all(b".\r\n")
+            .await
+            .map_err(SmtpError::Io)?;
+        self.reader.flush().await.map_err(SmtpError::Io)
+    }
+}
+
+/// The command word a reply's error message names, so a message never quotes the payload.
+fn command_name(line: &str) -> &'static str {
+    let word = line.split_whitespace().next().unwrap_or("");
+    for known in ["EHLO", "STARTTLS", "AUTH", "MAIL", "RCPT", "DATA", "QUIT"] {
+        if word.eq_ignore_ascii_case(known) {
+            return known;
+        }
+    }
+    "the command"
+}
+
+async fn tls_connect(
+    settings: &SmtpSettings,
+    stream: TcpStream,
+) -> Result<TlsStream<TcpStream>, SmtpError> {
+    let name = rustls::pki_types::ServerName::try_from(settings.host.clone())
+        .map_err(|_| SmtpError::ServerName(settings.host.clone()))?;
+    TlsConnector::from(settings.trust.clone())
+        .connect(name, stream)
+        .await
+        .map_err(SmtpError::Tls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mechanisms_are_read_from_the_ehlo_reply() {
+        let caps = "relay.example\nAUTH PLAIN LOGIN\nSTARTTLS\nSIZE 1000";
+        assert_eq!(auth_mechanisms(caps), ["PLAIN", "LOGIN"]);
+        assert!(advertises(caps, "STARTTLS"));
+        assert!(advertises(caps, "AUTH"));
+        assert!(!advertises(caps, "DSN"));
+        assert!(auth_mechanisms("relay.example").is_empty());
+    }
+
+    #[test]
+    fn a_message_id_is_never_reported_for_smtp() {
+        let err = classify(SmtpError::Reply {
+            code: 535,
+            text: "5.7.8 bad credentials".to_string(),
+            command: "AUTH",
+        });
+        assert!(matches!(err, Failure::RejectedPassword));
+        let err = classify(SmtpError::NoAuthMechanism);
+        assert!(matches!(err, Failure::Other(_)));
+    }
+}

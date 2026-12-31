@@ -186,6 +186,10 @@ repository's skill cannot approve calls, so its `allowed-tools` is checked and t
 it can never be trusted. A [plugin](plugins.md) skill's `allowed-tools` is checked and ignored
 until you trust it.
 
+A skill may name `send_email` too, a Fontaine-only tool: it loads on any Fontaine that has the
+tool, and a call is refused when `[email]` is absent, while an older Fontaine without the tool
+refuses the skill at load.
+
 The specifier of a shell rule (`Bash`, `Monitor`) may name the `${CLAUDE_*}` variables above, as in
 `Bash(${CLAUDE_SKILL_DIR}/run.sh *)`; they are substituted when the skill is loaded. A rule is not
 lent, with one warning, when a substituted value holds `*`, `?`, `[`, `]`, `\`, whitespace or a

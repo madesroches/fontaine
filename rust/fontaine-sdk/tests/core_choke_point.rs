@@ -226,6 +226,7 @@ fn params(rig: &Rig) -> RegistryParams {
         results: Arc::new(ResultPipeline::new()),
         hide_mcp_names: false,
         websearch: None,
+        email: None,
         searxng: Default::default(),
         jobs: Default::default(),
         shell_cwd: Default::default(),
@@ -255,11 +256,11 @@ fn the_registered_set_is_the_phase_two_table_plus_exactly_the_extension_tools() 
     );
 
     // `websearch` exists only when a backend is configured, `lsp` only when a language server is,
-    // `powershell` only when an interpreter was found.
+    // `powershell` only when an interpreter was found, and `send_email` only when `[email]` is set.
     let expected: BTreeSet<&str> = TOOLS
         .iter()
         .map(|d| d.name)
-        .filter(|name| !matches!(*name, "websearch" | "lsp" | "powershell"))
+        .filter(|name| !matches!(*name, "websearch" | "lsp" | "powershell" | "send_email"))
         .collect();
     assert_eq!(unique, expected);
     // The ones beyond the built-ins are exactly these.
@@ -950,4 +951,50 @@ async fn dont_ask_mode_refuses_a_host_tool_without_asking_anyone() {
     assert!(call(&handle, "host_echo").await.is_err());
     assert_eq!(rig.approver.asked(), 0);
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_configured_email_adds_exactly_send_email_with_its_descriptor_class() {
+    use fontaine_sdk::tools::email::mime::parse_mailbox;
+    use fontaine_sdk::tools::email::smtp::{SmtpSettings, SmtpTls};
+    use fontaine_sdk::tools::email::{EmailConfig, Provider};
+    use fontaine_sdk::tools::tls::LoadedNetwork;
+    let rig = Rig::new(Manual);
+    let plain: BTreeSet<&str> = registry(params(&rig))
+        .unwrap()
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(!plain.contains("send_email"));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let trust = Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth(),
+    );
+    let config = EmailConfig::new(
+        Provider::Smtp(SmtpSettings {
+            host: "127.0.0.1".to_string(),
+            port: 25,
+            tls: SmtpTls::Plaintext,
+            username: None,
+            password: None,
+            trust,
+        }),
+        parse_mailbox("Fontaine <fontaine@example.com>").unwrap(),
+        Duration::from_secs(30),
+        Arc::new(LoadedNetwork::default()),
+        Arc::new(|_| {}),
+    );
+    let mut p = params(&rig);
+    p.email = Some(config);
+    let tools = registry(p).unwrap();
+    let configured: BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
+    assert_eq!(&configured - &plain, BTreeSet::from(["send_email"]));
+    assert!(plain.is_subset(&configured));
+    let tool = tools.iter().find(|t| t.name == "send_email").unwrap();
+    assert_eq!(Some(tool.risk), registered_risk("send_email"));
+    assert_eq!(tool.risk, RiskClass::Arbitrary);
 }

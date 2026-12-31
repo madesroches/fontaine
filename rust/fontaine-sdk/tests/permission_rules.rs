@@ -681,6 +681,7 @@ fn cli_params<'a>(w: &'a World, allow: &'a [String], deny: &'a [String]) -> Load
             afk_temperature_ceiling: None,
         },
         env: &no_env,
+        email_credentials: true,
     }
 }
 

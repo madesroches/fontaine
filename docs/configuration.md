@@ -121,6 +121,7 @@ without one is refused from project and project-local files. For those scopes:
 | `[accounts.*]`, including their network keys | no | no | yes |
 | `[network]` | no | no | yes |
 | `[websearch]` | no | no | yes |
+| `[email]` | no | no | yes |
 | `[models.roles]` | no | no | yes |
 | `[model] model`, `effort`, `max_output_tokens` | no | yes | yes |
 | `[guardian] model`, `profile`, `timeout_secs`, `confidence_threshold`, `cache` | no | yes | yes |
@@ -586,7 +587,7 @@ main model is a usage error (exit code 2).
 
 Proxy, extra CA roots and a client certificate for the HTTP clients Fontaine builds: model
 accounts, the guardian and its screen, `webfetch`, the scanner-model download, the `opencode-go`
-sign-in, `websearch` and HTTP MCP servers. User file and `--settings` only. Stdio MCP servers, shell commands
+sign-in, `websearch`, the Gmail send path and HTTP MCP servers. User file and `--settings` only. Stdio MCP servers, shell commands
 and [telemetry](#telemetry) exporters are not covered.
 
 | Key | Meaning | Default |
@@ -632,6 +633,15 @@ client_cert = "/etc/corp/client.pem"
 client_key  = "/etc/corp/client.key"
 ```
 
+The Gmail send path is one of those HTTP clients, so it honors the proxy, `ca_bundle` and client
+certificate like `webfetch`. SMTP is different: its handshake trusts the bundled Mozilla roots plus
+`ca_bundle`, never the system store, so a relay signed by a private CA needs that CA in
+`ca_bundle`. `provider = "smtp"` is refused at load when `https_proxy` or `http_proxy` is set,
+when `client_cert` or `client_key` is set, or when `HTTPS_PROXY`/`https_proxy`,
+`HTTP_PROXY`/`http_proxy` or `ALL_PROXY`/`all_proxy` is set in the environment: SMTP has no proxy
+path, and sending direct while the rest of the session is proxied would silently escape the
+configured network policy.
+
 ### `[websearch]`
 
 Where the `websearch` tool sends its queries, and whether the provider's own search is used. User
@@ -664,6 +674,52 @@ backend = "tavily"
 api_key_env = "TAVILY_API_KEY"
 max_results = 8
 ```
+
+### `[email]`
+
+Where the built-in `send_email` tool sends mail, and from which address. User file and `--settings`
+only: it chooses a provider, a relay and a credential-bearing sign-in, like `[websearch]`. See
+[Email](tools.md#email) for the two providers and how a call is gated.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `provider` | `gmail` (the Gmail API, send-only `gmail.send` scope) or `smtp` (any relay). Unset means `smtp` when `host` is set, else a load error naming both keys. | unset |
+| `from` | The mailbox mail is sent from: `addr` or `Name <addr>`. Required. On Gmail it must be the signed-in account or one of its verified `SendAs` aliases. | unset |
+| `host` | `provider = "smtp"` only: the relay's host name. | unset |
+| `port` | `provider = "smtp"` only: the relay's port. Unset: `465` for `implicit`, `587` for `starttls`, `25` for `plaintext`. | the port for `tls` |
+| `tls` | `provider = "smtp"` only: `implicit` (TLS from the first byte), `starttls` (a `STARTTLS` upgrade) or `plaintext` (no encryption). `plaintext` is refused with `username`, because the AUTH exchange would carry the password in clear. | `implicit` |
+| `username` | `provider = "smtp"` only: the SMTP AUTH username, sent with `AUTH PLAIN` or `AUTH LOGIN`; omit for a relay with no auth. | unset |
+| `timeout_secs` | How long one send may take. | `30` (1 to 600) |
+
+No `password`, `password_env`, `api_key`, `oauth`, `endpoint` or `allow_to` key exists: any of
+them is an unknown-key error, and no email credential is ever read from the environment. The
+credential lives in `credentials.toml` (see [Credentials](#credentials)). With no `[email]` table
+there is no tool and no check.
+
+```toml
+# Gmail — the signed-in account sends; no password anywhere
+[email]
+provider = "gmail"
+from = "you@gmail.com"
+```
+
+```toml
+# Any SMTP relay
+[email]
+provider = "smtp"
+host = "smtp.example.com"
+port = 465
+tls = "implicit"
+from = "Fontaine <fontaine@example.com>"
+username = "fontaine@example.com"
+timeout_secs = 30
+```
+
+Gmail needs a one-time Desktop-app OAuth client in a Google Cloud project, under Google Auth
+Platform. For a single account use the Personal audience mode: it needs no verification and is
+exempt from the 7-day cap. An External app in Production also works; an External client still in
+Testing needs a weekly re-login. `from` must be the signed-in Gmail account or one of its `SendAs`
+aliases.
 
 ### `[model]`
 
@@ -967,7 +1023,7 @@ refresh_interval_secs = 10
 
 Rule strings use the `Tool` or `Tool(specifier)` form described in
 [Permissions](permissions.md#rules). At load, Fontaine checks the outer shape, that the tool is one
-of `shell`, `read`, `edit`, `write`, `notebook_edit`, `ls`, `glob`, `grep`, `webfetch`, `websearch`, `agent`, `skill`,
+of `shell`, `read`, `edit`, `write`, `notebook_edit`, `ls`, `glob`, `grep`, `webfetch`, `websearch`, `send_email`, `agent`, `skill`,
 `monitor`, `lsp`, `powershell`, `job_output`, `job_cancel`, `send_message`, `ask_user_question`, `todo_write`, `models`, `tool_search`, `advisor`, `cron_create`, `cron_jobs`, `cron_delete`, `schedule_wakeup`, `list_mcp_resources`, `read_mcp_resource` or an `mcp__<server>[__<tool>|__*]` name, and that the specifier is valid for the
 tool (a `shell` specifier is literal command words, a path specifier a gitignore-style pattern, a
 `webfetch` specifier `domain:<host>` or `domain:*.<host>`). A bad rule is a configuration error.
@@ -1652,8 +1708,8 @@ may set, Fontaine exits with code 2, names the root, and prints the `trust.toml`
 ## Credentials
 
 `<data dir>/credentials.toml` holds stored credentials. Each account has either an `api_key` or,
-after a sign-in, an `oauth` entry, and the telemetry and web search keys are kept separately, so an
-account named `telemetry` or `websearch` cannot shadow them:
+after a sign-in, an `oauth` entry, and the telemetry, web search and email credentials are kept in
+their own tables, so an account named `telemetry`, `websearch` or `email` cannot shadow them:
 
 ```toml credentials.toml
 [accounts.work]
@@ -1682,6 +1738,24 @@ state = "{\"pkce_verifier\":\"...\",\"csrf_token\":\"...\"}"
 resource = "https://mcp.example.com/mcp"
 ```
 
+The email credential is one of two alternatives — a file holds exactly one, never both:
+
+```toml credentials.toml
+# SMTP AUTH password (`fontaine email password`)
+[email]
+password = "..."
+```
+
+```toml credentials.toml
+# Gmail OAuth (`fontaine email login gmail`)
+[email.oauth]
+access = "..."
+refresh = "..."
+expires_at = 1798000000
+client_id = "...apps.googleusercontent.com"
+client_secret = "..."
+```
+
 `/login` in the terminal UI is the way to store a credential interactively; see
 [Managing accounts](tui.md#managing-accounts). For a key-based account it reads the key into a
 hidden field and writes it here, and for an `opencode-go` account it runs a device sign-in: it
@@ -1696,14 +1770,26 @@ delete its entry. An MCP server's entry is written by `fontaine mcp login` and d
 `fontaine mcp logout`; it holds an OAuth token bound to that one server URL, never one of your
 other credentials.
 
+`fontaine email login gmail` stores the Gmail send credential: it prompts for the Google OAuth
+client id and secret when the stored entry lacks them, prints an authorize URL, waits for the
+loopback callback, and writes the `[email.oauth]` pair. `fontaine email password` reads the SMTP
+AUTH password from a hidden prompt and writes `[email] password`. `fontaine email logout` deletes
+the `[email]` entry (exit 1 when none is stored). The email entry is written through the same
+owner-only writer and lock as every other entry.
+
 Fontaine refreshes the access token as it expires and writes the rotated pair back; writers of the
 file take a lock beside it (`credentials.lock`), so concurrent sessions and logins do not overwrite
-each other's rotation. A sign-in that has ended is reported with the `/login` command to run
-again.
+each other's rotation. A sign-in that has ended is reported with the command to run again:
+`/login <account>` for an account, and `fontaine email login gmail` for the Gmail email
+credential. An SMTP relay that rejects the username or password is reported with
+`fontaine email password`.
 
-There is no command-line way to store a credential. Automation sets `api_key_env` on the account
-and exports the variable, or ships a `credentials.toml` in the data directory (the schema above,
-owner-only). The telemetry ingestion key is the `[telemetry]` entry of that file, or the variable
+There is no command-line way to store an account credential. Automation sets `api_key_env` on the
+account and exports the variable, or ships a `credentials.toml` in the data directory (the schema
+above, owner-only). Email credentials are different: `fontaine email login gmail` and
+`fontaine email password` are their command-line store, and CI provisions the same
+`credentials.toml` with an `[email]` or `[email.oauth]` entry — there is no email environment
+variable. The telemetry ingestion key is the `[telemetry]` entry of that file, or the variable
 `[telemetry] api_key_env` names; the Tavily key is the `[websearch]` entry, or the variable
 `[websearch] api_key_env` names. An `opencode-go` sign-in is a poor fit for CI: refresh tokens
 rotate, so a copied `credentials.toml` works on one machine at a time and the copy left behind

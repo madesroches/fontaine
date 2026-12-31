@@ -111,6 +111,9 @@ pub struct RegistryParams {
     pub network: Arc<LoadedNetwork>,
     /// The search backend, when one is configured; without it there is no `websearch` tool.
     pub websearch: Option<WebsearchConfig>,
+    /// The mail tool's settings, when `[email]` is configured; without it there is no
+    /// `send_email` tool.
+    pub email: Option<crate::tools::email::EmailConfig>,
     /// The SearXNG process, owned by the runtime so a rebuild does not restart it.
     pub searxng: Arc<SearxngChild>,
     /// The session's jobs, owned by the runtime so a rebuild keeps the running ones.
@@ -206,6 +209,7 @@ pub fn registry(params: RegistryParams) -> Result<Vec<Registered>, String> {
         },
         webfetch: WebfetchConfig::default(),
         websearch: params.websearch,
+        email: params.email,
         searxng: params.searxng,
         network: params.network,
         jobs: params.jobs,

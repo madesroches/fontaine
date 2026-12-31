@@ -1380,6 +1380,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-30: (#1043) The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor
   launcher, not a model-run command, and outside the issue's scope.
 - 2026-12-30: AFK: (#1043) `FONTAINE_SHELL_PATH` must name a file whose lowercased file stem is `bash` or `sh`, else `ShellError::BadOverride` at startup (exit code 2), matching `FONTAINE_GIT_BASH_PATH`'s refusal of a non-Git-Bash target: the classifier parses bash-mode, so a shell such as zsh, whose `=name` expansion it reads as a literal word, could take `rm =ls` down the `shell_edit` fast path as an in-root deletion while deleting an outside file.
+- 2026-12-31: (#1123) A built-in, root-only `send_email` tool sends mail through `[email]` — Gmail via the Gmail API with the send-only `gmail.send` scope, or SMTP — with the credential (the SMTP password, or the Gmail OAuth pair and client secret) in `credentials.toml` and never in settings or the environment; it is `Arbitrary`/`Destructive::Always`, so `auto`/`afk` guardian-judge every call, `manual`/`acceptEdits` prompt, `dontAsk` and a headless run that cannot ask deny, no fast path applies, and `ROOT_ONLY` strips it from every child toolset. Reason: Claude Code has no built-in mail tool (its path is MCP), and a portable skill-facing name plus a per-call gate on both Windows and Linux is what the request needs.
 
 ### TUI
 

@@ -87,6 +87,7 @@ pub async fn connect(
         settings_file: None,
         cli_rules: CliRules::default(),
         env,
+        email_credentials: true,
     })?;
     let kind = config
         .accounts

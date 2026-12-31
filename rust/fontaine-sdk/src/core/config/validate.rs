@@ -1,11 +1,11 @@
 use super::composition::composition_params;
 use super::merged::{
-    MAX_GOAL_CHECKIN_MINUTES, MAX_GOAL_DURATION_SECS, MAX_GOAL_TURNS, MAX_RETRY_COUNT,
-    MAX_SHELL_TIMEOUT_SECS, MAX_USAGE_WAIT_SECS,
+    MAX_EMAIL_TIMEOUT_SECS, MAX_GOAL_CHECKIN_MINUTES, MAX_GOAL_DURATION_SECS, MAX_GOAL_TURNS,
+    MAX_RETRY_COUNT, MAX_SHELL_TIMEOUT_SECS, MAX_USAGE_WAIT_SECS,
 };
 use super::settings::{
-    Account, ContextEditing, HandlerKind, Hook, MIN_OLLAMA_CONTEXT_TOKENS, MatcherKind, McpServer,
-    Settings, WebsearchSection,
+    Account, ContextEditing, EmailSection, HandlerKind, Hook, MIN_OLLAMA_CONTEXT_TOKENS,
+    MatcherKind, McpServer, Settings, WebsearchSection,
 };
 use super::{Column, ConfigError};
 use crate::core::config_scope::check_scope;
@@ -359,6 +359,7 @@ fn validate_values(s: &Settings, path: &Path) -> Result<(), ConfigError> {
     check_statusline(s, path)?;
     check_telemetry(s, path)?;
     check_websearch(s, path)?;
+    check_email(s, path)?;
     Ok(())
 }
 
@@ -866,6 +867,48 @@ fn check_websearch(s: &Settings, path: &Path) -> Result<(), ConfigError> {
         && let Err((key, message)) = check_websearch_values(w)
     {
         return bad(path, &format!("websearch.{key}"), &message);
+    }
+    Ok(())
+}
+
+/// The `[email]` value rules of one file. The cross-key rules (provider inference, which keys
+/// belong to which provider, the `[network]` refusals and the stored credential) are checked on
+/// the merged section and at credential resolution.
+fn check_email(s: &Settings, path: &Path) -> Result<(), ConfigError> {
+    if let Some(e) = &s.email
+        && let Err((key, message)) = check_email_values(e)
+    {
+        return bad(path, &format!("email.{key}"), &message);
+    }
+    Ok(())
+}
+
+fn check_email_values(e: &EmailSection) -> Result<(), (String, String)> {
+    let err = |key: &str, message: &str| Err((key.to_string(), message.to_string()));
+    if e.host.as_deref() == Some("") {
+        return err("host", "must not be empty");
+    }
+    if e.port == Some(0) {
+        return err("port", "must be between 1 and 65535");
+    }
+    if let Some(from) = &e.from
+        && let Err(why) = crate::tools::email::mime::parse_mailbox(from)
+    {
+        return err("from", &format!("`{from}` {why}"));
+    }
+    if e.username.as_deref() == Some("") {
+        return err(
+            "username",
+            "must not be empty; omit it for a relay with no auth",
+        );
+    }
+    if let Some(secs) = e.timeout_secs
+        && !(1..=MAX_EMAIL_TIMEOUT_SECS).contains(&secs)
+    {
+        return err(
+            "timeout_secs",
+            &format!("must be between 1 and {MAX_EMAIL_TIMEOUT_SECS}"),
+        );
     }
     Ok(())
 }

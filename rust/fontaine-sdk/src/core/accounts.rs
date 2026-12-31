@@ -1127,6 +1127,7 @@ mod tests {
             settings_file: None,
             cli_rules: Default::default(),
             env: &|_| None,
+            email_credentials: true,
         })
         .unwrap();
         let failing = |_: &Path, _: &str| -> Result<bool, ConfigError> {

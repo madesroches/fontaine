@@ -501,6 +501,7 @@ mod tests {
                     afk_temperature_ceiling: None,
                 },
                 env,
+                email_credentials: true,
             })
         }
     }

@@ -375,6 +375,7 @@ impl World {
             settings_file: self.settings_file.as_deref(),
             cli_rules: Default::default(),
             env: &|_| None,
+            email_credentials: true,
         })
         .unwrap();
         let mut model = ModelHandle::new(

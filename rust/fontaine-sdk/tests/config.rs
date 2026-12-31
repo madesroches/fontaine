@@ -2064,6 +2064,7 @@ mod provenance {
                 afk_temperature_ceiling: None,
             },
             env: &super::common::no_env,
+            email_credentials: true,
         })
         .unwrap();
         config.sources["permissions.deny"].clone()
@@ -2820,6 +2821,7 @@ fn diagnose(w: &World, settings: Option<&Path>) -> Vec<config::LayerDiagnosis> {
         settings_file: settings,
         cli_rules: Default::default(),
         env: &common::no_env,
+        email_credentials: true,
     })
 }
 
@@ -2932,6 +2934,7 @@ mod afk_ceiling {
                 ..CliRules::default()
             },
             env: &super::common::no_env,
+            email_credentials: true,
         })
         .map(|c| c.afk.ceiling())
     }

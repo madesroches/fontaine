@@ -110,6 +110,7 @@ const USER_FILE: &str =
 const NETWORK: &str =
     "proxy and trust-root configuration comes only from the user file or --settings";
 const WEBSEARCH: &str = "the search backend, its key and the command that starts it come only from the user file or --settings";
+const EMAIL: &str = "the mail provider, its relay and its credential-bearing grant come only from the user file or --settings";
 const LSP: &str = "a language server is a program Fontaine starts on every edit, so only the user file or --settings defines one";
 const TUI: &str = "terminal preferences come only from the user file or --settings";
 const KEYBINDINGS: &str =
@@ -187,6 +188,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule::user_or_cli("models", USER_FILE),
     Rule::user_or_cli("network", NETWORK),
     Rule::user_or_cli("websearch", WEBSEARCH),
+    Rule::user_or_cli("email", EMAIL),
     Rule::user_or_cli("lsp", LSP),
     Rule::user_trust("model", TIGHTEN),
     Rule::user_trust("guardian.model", TIGHTEN),
@@ -453,6 +455,11 @@ mod tests {
         ("models", "[models.roles]\ncoding = [\"x/y\"]\n", None),
         ("network", "[network]\nhttps_proxy = \"http://p:1\"\n", None),
         ("websearch", "[websearch]\nnative = \"off\"\n", None),
+        (
+            "email",
+            "[email]\nprovider = \"smtp\"\nhost = \"smtp.example.com\"\nfrom = \"a@example.com\"\n",
+            None,
+        ),
         (
             "lsp",
             "[lsp.servers.x]\ncommand = \"x\"\nextension_to_language = { \".x\" = \"x\" }\n",
