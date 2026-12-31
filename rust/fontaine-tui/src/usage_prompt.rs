@@ -9,14 +9,13 @@ use fontaine_sdk::core::permissions::PauseChoice;
 use fontaine_sdk::core::quota::UsageRole;
 use fontaine_sdk::core::usage_pause::PauseInfo;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
-use crate::input::wrap;
+use crate::overlay_view::{
+    OverlayView, OverlayWidget, PromptBlock, PromptKeyLine, PromptTone, PromptView,
+};
 use crate::picker::{ListCursor, Pick};
-use crate::theme::Theme;
 
 /// What the human picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +32,8 @@ pub struct UsagePausePrompt {
     /// The models the exhausted role could move to, other accounts' first. Empty when the
     /// pause is for an account that cannot be switched from here.
     candidates: Vec<ModelRef>,
+    /// The live countdown line, set by the app from the session snapshot each tick.
+    status: String,
     picking: bool,
     selected: ListCursor,
     reply: Option<oneshot::Sender<PauseChoice>>,
@@ -50,12 +51,17 @@ impl UsagePausePrompt {
         UsagePausePrompt {
             info,
             candidates,
+            status: String::new(),
             picking: false,
             selected: ListCursor::default(),
             reply: Some(reply),
             opened: Instant::now(),
             id: 0,
         }
+    }
+
+    pub fn set_status(&mut self, status: &str) {
+        self.status = status.to_string();
     }
 
     /// Whether the pause stopped waiting for an answer, because it ended on its own.
@@ -65,10 +71,6 @@ impl UsagePausePrompt {
 
     pub fn is_picking(&self) -> bool {
         self.picking
-    }
-
-    pub fn handle_key(&mut self, key: KeyEvent) -> Option<UsagePauseAnswer> {
-        self.handle_key_at(key, Instant::now())
     }
 
     pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<UsagePauseAnswer> {
@@ -112,57 +114,81 @@ impl UsagePausePrompt {
             let _ = reply.send(choice);
         }
     }
+}
 
-    /// `status` is the live countdown line, which the caller computes from the clock.
-    pub fn body(&self, width: usize, theme: &Theme, status: &str) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
+impl OverlayWidget for UsagePausePrompt {
+    type Key = Option<UsagePauseAnswer>;
+
+    fn handle_key(&mut self, key: KeyEvent) -> Option<UsagePauseAnswer> {
+        self.handle_key_at(key, Instant::now())
+    }
+
+    fn view_model(&self) -> OverlayView {
         let role = match self.info.role {
             UsageRole::Main => "main",
             UsageRole::Guardian => "guardian",
         };
-        let mut out = vec![Line::styled(
-            format!("The {} usage window is spent", self.info.account),
-            bold.fg(theme.error),
-        )];
-        out.push(Line::raw(format!("It serves the {role} model.")));
-        for piece in wrap(status, width) {
-            out.push(Line::raw(piece));
-        }
-        out.push(Line::raw(
-            "Nothing runs while it is paused; pending calls wait and are checked again afterwards.",
-        ));
+        let mut blocks = vec![
+            PromptBlock {
+                text: format!("It serves the {role} model."),
+                bold: false,
+                wrap: false,
+            },
+            PromptBlock {
+                text: self.status.clone(),
+                bold: false,
+                wrap: true,
+            },
+            PromptBlock {
+                text: "Nothing runs while it is paused; pending calls wait and are checked again afterwards."
+                    .into(),
+                bold: false,
+                wrap: false,
+            },
+        ];
         if self.picking {
-            out.push(Line::styled("Switch to another model", bold));
-            for (i, candidate) in self.candidates.iter().enumerate() {
-                let marker = if i == self.selected.get() { ">" } else { " " };
-                let style = if i == self.selected.get() {
-                    bold.add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                out.push(Line::styled(
-                    format!("{marker} {}. {candidate}", i + 1),
-                    style,
-                ));
+            blocks.push(PromptBlock {
+                text: "Switch to another model".into(),
+                bold: true,
+                wrap: false,
+            });
+        }
+        let options = if self.picking {
+            self.candidates.iter().map(ModelRef::to_string).collect()
+        } else {
+            Vec::new()
+        };
+        let keys = if self.picking {
+            vec![PromptKeyLine {
+                text: "up/down or a number, Enter picks · Esc goes back".into(),
+                dim: true,
+            }]
+        } else {
+            let mut keys = vec![PromptKeyLine {
+                text: "[r] resume now".into(),
+                dim: false,
+            }];
+            if !self.candidates.is_empty() {
+                keys.push(PromptKeyLine {
+                    text: "[s] switch to another account".into(),
+                    dim: false,
+                });
             }
-        }
-        out
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        if self.picking {
-            return vec![Line::styled(
-                "up/down or a number, Enter picks · Esc goes back",
-                dim,
-            )];
-        }
-        let mut out = vec![Line::raw("[r] resume now")];
-        if !self.candidates.is_empty() {
-            out.push(Line::raw("[s] switch to another account"));
-        }
-        out.push(Line::raw("[c] cancel the run"));
-        out
+            keys.push(PromptKeyLine {
+                text: "[c] cancel the run".into(),
+                dim: false,
+            });
+            keys
+        };
+        OverlayView::Prompt(PromptView {
+            heading: format!("The {} usage window is spent", self.info.account),
+            tone: PromptTone::Error,
+            blocks,
+            shown_rows: None,
+            options,
+            selected: self.picking.then(|| self.selected.get()),
+            keys,
+        })
     }
 }
 
@@ -237,5 +263,69 @@ mod tests {
         let later = p.opened + ANSWER_GRACE;
         assert_eq!(p.handle_key_at(key('x'), later), None);
         assert_eq!(p.handle_key_at(key('s'), later), None);
+    }
+
+    const STATUS: &str = "paused — work usage window spent, reset time unknown";
+
+    fn paused(candidates: &[&str]) -> UsagePausePrompt {
+        let mut p = prompt(candidates);
+        p.set_status(STATUS);
+        p
+    }
+
+    fn drawn(p: &UsagePausePrompt, width: usize) -> Vec<String> {
+        crate::overlay_view::drawn(&p.view_model(), width)
+    }
+
+    #[test]
+    fn the_spent_window_prompt_wraps_its_status_line_and_draws_its_keys_raw() {
+        assert_eq!(
+            drawn(&paused(&["a/one", "b/two"]), 40),
+            [
+                "[BRed] «The work usage window is spent»-",
+                "[-] «It serves the main model.»-",
+                "[-] «paused — work usage window spent, reset »-",
+                "[-] «time unknown»-",
+                "[-] «Nothing runs while it is paused; pending calls wait and are checked again afterwards.»-",
+                "[-] «[r] resume now»-",
+                "[-] «[s] switch to another account»-",
+                "[-] «[c] cancel the run»-",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_switch_list_is_drawn_under_the_prompt_with_its_selection() {
+        let mut p = paused(&["a/one", "b/two"]);
+        p.picking = true;
+        p.selected.set(1);
+        assert_eq!(
+            drawn(&p, 80),
+            [
+                "[BRed] «The work usage window is spent»-",
+                "[-] «It serves the main model.»-",
+                "[-] «paused — work usage window spent, reset time unknown»-",
+                "[-] «Nothing runs while it is paused; pending calls wait and are checked again afterwards.»-",
+                "[B] «Switch to another model»-",
+                "[-] «  1. a/one»-",
+                "[BR] «> 2. b/two»-",
+                "[D] «up/down or a number, Enter picks · Esc goes back»-",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pause_with_no_candidates_offers_no_switch_key() {
+        assert_eq!(
+            drawn(&paused(&[]), 80),
+            [
+                "[BRed] «The work usage window is spent»-",
+                "[-] «It serves the main model.»-",
+                "[-] «paused — work usage window spent, reset time unknown»-",
+                "[-] «Nothing runs while it is paused; pending calls wait and are checked again afterwards.»-",
+                "[-] «[r] resume now»-",
+                "[-] «[c] cancel the run»-",
+            ]
+        );
     }
 }

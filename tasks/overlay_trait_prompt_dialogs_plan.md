@@ -236,6 +236,7 @@ fail to compile until step 3, and deleting `body` breaks `view.rs` until step 7.
 ## Decisions
 
 - AFK: Wrapping of the fixed prompt lines — `PromptBlock` gains a `wrap: bool` field and `render_prompt` draws a `wrap: false` block as one unwrapped line, and the five fixed lines named in the Open Question (`"It serves the {role} model."`, `"Nothing runs while it is paused; pending calls wait and are checked again afterwards."`, `"Switch to another model"`, ``"It was needed for a `{tool}` call."``, `"Pick another guardian model"`) set it to `false`, so the terminal draws exactly today's lines at every width and the Overview's no-user-visible-change claim holds; accepting the wrap instead would change what is drawn at narrow widths.
+- Implementation: The `app/tests.rs` dialog-to-view-model test is renamed to `every_dialog_but_the_ticket_and_the_bug_report_has_a_prompt_view`, because the three prompts moved in this change now have views and "the other dialogs none" no longer described it.
 
 ## Documentation
 
