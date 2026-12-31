@@ -117,7 +117,7 @@ async fn a_plugin_loads_reloads_and_unloads_without_a_restart() {
     );
     assert!(report.rebuilt, "the skill index is part of the prompt");
     assert!(
-        runtime.state.take_hook_context().is_empty(),
+        runtime.state.hook_context.take().is_empty(),
         "nothing went away"
     );
 
@@ -140,7 +140,7 @@ async fn a_plugin_loads_reloads_and_unloads_without_a_restart() {
         "{edited:?}"
     );
     assert!(edited.rebuilt);
-    let note = runtime.state.take_hook_context().join("\n");
+    let note = runtime.state.hook_context.take().join("\n");
     assert!(
         note.contains("plugin `review`") && note.contains("may be stale"),
         "{note}"
@@ -157,7 +157,8 @@ async fn a_plugin_loads_reloads_and_unloads_without_a_restart() {
     assert!(
         runtime
             .state
-            .take_hook_context()
+            .hook_context
+            .take()
             .join("\n")
             .contains("may be stale")
     );
@@ -357,7 +358,8 @@ async fn an_edited_user_skill_is_noticed_once_and_applies_on_reload() {
     assert!(
         runtime
             .state
-            .take_hook_context()
+            .hook_context
+            .take()
             .join("\n")
             .contains("skill `mine`")
     );

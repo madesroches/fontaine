@@ -76,13 +76,13 @@ impl AgentRuntime {
             PromptGate::Proceed { context } => context.clone(),
             PromptGate::Blocked(_) => None,
         };
-        self.state.set_prompt_context(note);
+        self.state.hook_context.set_prompt(note);
         gate
     }
 
     /// Drops the `user_prompt_submit` note of a gated command that ended without a turn.
     pub fn clear_prompt_context(&self) {
-        self.state.clear_prompt_context();
+        self.state.hook_context.clear_prompt();
     }
 
     /// The harness notes hooks added for the next root prompt, in order.
@@ -90,7 +90,7 @@ impl AgentRuntime {
     /// A bare session drops them, and says so once: the hooks ran, but the model does not see
     /// what they added.
     pub fn take_hook_context(&self) -> Vec<String> {
-        let notes = self.state.take_hook_context();
+        let notes = self.state.hook_context.take();
         if self.setup.bare {
             if !notes.is_empty()
                 && !self
