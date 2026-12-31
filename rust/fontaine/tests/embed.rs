@@ -332,6 +332,11 @@ async fn a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exi
     let mut session = builder(&s).build().await.expect("builds");
     let first = run_turn(&mut session, "hi").await;
     assert_eq!(result_of(&first)["subtype"], "error_usage_limit");
+    assert!(
+        kinds(&first).contains(&"usage_resumed"),
+        "the pause's end arrives on the turn that waited: {:?}",
+        kinds(&first)
+    );
 
     let mut turn = session.send("again");
     match turn.next().await {

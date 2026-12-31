@@ -265,6 +265,46 @@ async fn a_dropped_waiter_does_not_strand_the_others() {
     assert!(survivor.await.unwrap().is_some());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_is_announced_before_any_reader_can_observe_it() {
+    let pause = UsagePause::new();
+    let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+    let signal_tx = Arc::new(Mutex::new(Some(signal_tx)));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    pause.observe(Arc::new(move |event| {
+        if !matches!(event, PauseEvent::Resumed { .. }) {
+            return;
+        }
+        if let Some(tx) = signal_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let _ = release_rx.lock().unwrap().recv();
+    }));
+    pause.engage(info(None));
+    let end = tokio::spawn({
+        let pause = pause.clone();
+        async move { pause.cancel() }
+    });
+    signal_rx.await.expect("the observer is announcing the end");
+    assert!(pause.is_paused(), "the pause is still in force");
+    assert!(pause.failure().is_none(), "the end is not readable yet");
+    let mut waiter = tokio::spawn({
+        let pause = pause.clone();
+        async move { pause.wait_ready().await }
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut waiter)
+            .await
+            .is_err(),
+        "a waiter stays held until the announce is done"
+    );
+    release_tx.send(()).expect("the observer is released");
+    assert_eq!(waiter.await.unwrap(), Some(PauseEnd::Cancelled));
+    end.await.unwrap();
+    assert!(pause.failure().is_some());
+}
+
 #[tokio::test(start_paused = true)]
 async fn observers_hear_both_ends() {
     let pause = UsagePause::new();

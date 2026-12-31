@@ -148,7 +148,8 @@ It serializes to the identical JSON, so the [schema](schemas/headless-v1.schema.
 and `/goal` works as it does headless.
 
 - `init` is the first item of the first turn.
-- Events emitted between turns, `usage_paused` and `usage_resumed`, arrive on the next turn.
+- Events emitted between turns, `usage_paused` and `usage_resumed`, arrive on the next turn. A
+  `usage_resumed` that ends the turn's own wait arrives on that turn, before its `result`.
 - The trailing `afk_report`, assessed after the last turn of an AFK run, is not on any turn:
   `close()` returns it.
 - A turn dropped before its `result` has the rest of its events skipped, so the next turn starts

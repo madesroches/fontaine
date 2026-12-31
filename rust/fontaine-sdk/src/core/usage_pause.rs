@@ -138,6 +138,9 @@ struct State {
     /// Bumped when the reset time or the schedule changes, so the driver replans.
     rev: u64,
     active: Option<PauseInfo>,
+    /// A caller has claimed the end and is telling the observers; the pause stays in force until
+    /// it commits, so no reader can report the end ahead of them.
+    ending: bool,
     probe: Probe,
     attempts: u32,
     closed: Duration,
@@ -167,18 +170,38 @@ impl Shared {
     }
 
     /// Ends the pause of generation `epoch` (any when `None`).
+    ///
+    /// No reader sees the pause ended before the observers have heard of it: the end is claimed
+    /// while the pause stays in force, announced outside the lock, and only then committed. The
+    /// claim is unguarded, so an observer that panics leaves the pause unfinishable.
     fn end(&self, epoch: Option<u64>, end: PauseEnd) {
-        let mut ended = None;
+        let mut claimed = None;
         self.tx.send_if_modified(|s| {
-            if epoch.is_some_and(|g| g != s.epoch) {
+            if epoch.is_some_and(|g| g != s.epoch) || s.ending {
                 return false;
             }
-            let Some(info) = s.active.take() else {
+            let Some(info) = s.active.clone() else {
                 return false;
             };
-            let waited = info.since.elapsed();
-            s.closed += waited;
+            s.ending = true;
+            // Nothing may take the probe of a pause that is ending.
             s.probe = Probe::Idle;
+            let waited = info.since.elapsed();
+            claimed = Some((info, waited));
+            // Nobody is woken yet: the pause stays in force until the announce is done, so a
+            // record or a stream event of the end precedes anything the released callers do.
+            false
+        });
+        let Some((info, waited)) = claimed else {
+            return;
+        };
+        self.announce(PauseEvent::Resumed { end, info, waited });
+        self.tx.send_modify(|s| {
+            s.ending = false;
+            let Some(info) = s.active.take() else {
+                return;
+            };
+            s.closed += info.since.elapsed();
             s.last_end = Some(end);
             s.last_info = Some(info.clone());
             if end.is_failure() {
@@ -190,15 +213,7 @@ impl Shared {
                 attempts: s.attempts,
                 deadline: (!end.is_failure()).then_some(info.deadline).flatten(),
             });
-            ended = Some((info, waited));
-            // Nobody is woken yet: the observers hear of the end first, so a record or a stream
-            // event of it precedes anything the released callers then do.
-            false
         });
-        if let Some((info, waited)) = ended {
-            self.announce(PauseEvent::Resumed { end, info, waited });
-            self.tx.send_modify(|_| {});
-        }
     }
 }
 
@@ -270,6 +285,7 @@ impl UsagePause {
             epoch: 0,
             rev: 0,
             active: None,
+            ending: false,
             probe: Probe::Idle,
             attempts: 0,
             closed: Duration::ZERO,
@@ -289,7 +305,10 @@ impl UsagePause {
 
     /// Registers a synchronous observer of each pause beginning and ending: the session's
     /// durable record, and a surface that streams them. It runs where the event happens, so
-    /// events reach it in order and before anything the pause then releases.
+    /// events reach it in order and before anything the pause then releases: an end is
+    /// announced while the pause is still in force, so a reader cannot see it ended first. An
+    /// observer must not panic — the end's claim is not guarded, so an unwind out of one leaves
+    /// the pause unfinishable.
     pub fn observe(&self, observer: Arc<Observer>) {
         lock(&self.shared.observers, "usage pause observers").push(observer);
     }
@@ -670,7 +689,7 @@ async fn drive(shared: Arc<Shared>, epoch: u64) {
                 && let Some(at) = spent_reset(&quota)
             {
                 shared.tx.send_if_modified(|s| {
-                    if s.epoch != epoch {
+                    if s.epoch != epoch || s.ending {
                         return false;
                     }
                     match &mut s.active {
@@ -757,7 +776,7 @@ async fn check_source(shared: &Shared, epoch: u64, info: &PauseInfo) {
             }
             let reset = spent_reset(&quota);
             shared.tx.send_if_modified(|s| {
-                if s.epoch != epoch || s.active.is_none() {
+                if s.epoch != epoch || s.active.is_none() || s.ending {
                     return false;
                 }
                 s.attempts += 1;
@@ -770,7 +789,7 @@ async fn check_source(shared: &Shared, epoch: u64, info: &PauseInfo) {
         }
         _ => {
             shared.tx.send_if_modified(|s| {
-                if s.epoch == epoch && s.active.is_some() && s.probe == Probe::Idle {
+                if s.epoch == epoch && s.active.is_some() && !s.ending && s.probe == Probe::Idle {
                     s.probe = Probe::Open;
                     true
                 } else {
