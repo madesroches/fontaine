@@ -14,6 +14,13 @@ All notable changes are recorded here. The format follows
   public holidays are not accounted for — to the ledger, `/cost`, the dollar budgets and the
   exported `cost_usd`, and sends `{"thinking": {"type": "disabled"}}` on the guardian's and the
   scanner's forced-call requests so their forced tool choice survives (#1126).
+- A subagent-only `subagent_handback` tool (Claude Code's `SubagentHandback`): a subagent calls it
+  once with its full report and the call ends its run, delivering that message to its parent as
+  the report instead of the closing assistant text. Granted on the `auto` rung (AFK included) to
+  every type but `fork`, overriding a type's `tools` and `disallowedTools`; it runs at the
+  `coordination` tier, its `PreToolUse`/`PostToolUse` hooks see the report as `tool_input.message`,
+  `subagent_stop`'s `last_assistant_message` stays the closing text, and the call does not count
+  toward the tool-use total (#1130).
 
 #### Tools
 
