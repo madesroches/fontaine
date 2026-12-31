@@ -84,12 +84,6 @@ pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
   point and it is skipped. `windows_sys` is already a Windows dependency of the crate, so no new
   dependency is needed.
 
-### Errors
-
-A directory the user does not own (chmod fails with `EPERM`) or an immutable entry (`chattr +i`)
-cannot be repaired; the repair's error goes back to the caller, the directory stays and the sweep
-warns on the next start exactly as today. Nothing is dropped silently.
-
 ## Implementation Steps
 
 1. `rust/fontaine-sdk/src/core/owner_only.rs`:
@@ -116,10 +110,13 @@ warns on the next start exactly as today. Nothing is dropped silently.
      drop the `Scratch`, assert the directory and the lock file are still there, restore `0700`,
      then assert `sweep_stale` is empty and both are gone. Keep today's guard for a root user,
      whose removal succeeds anyway.
-4. Tests in `rust/fontaine-sdk/src/core/providers/claude_subscription/child.rs`: delete the whole
-   `#[cfg(all(test, unix))] mod tests` block that holds
-   `a_scratch_that_cannot_be_removed_warns_with_the_error_chain` — its `0555` premise disappears
-   exactly as the scratch one's does, so the removal it needs to fail would succeed.
+4. Tests in `rust/fontaine-sdk/src/core/providers/claude_subscription/child.rs`: rewrite
+   `a_scratch_that_cannot_be_removed_warns_with_the_error_chain` to fail the removal through the
+   scratch parent instead of a `0555` subdirectory: build `Scratch { path, warn }` directly for a
+   path inside a `tempfile::tempdir()` the test owns (the `Scratch::new` parent is the system temp
+   dir, which cannot be made read-only), chmod that temp directory to `0500`, drop the `Scratch`,
+   restore `0700`, clean up, and assert one warning carrying the error chain and its permission
+   error. Keep today's guard for a root user, whose removal succeeds anyway.
 5. `docs/tools.md`: in the scratch directory section's cleanup bullet, say that a tree holding
    read-only files or directories (such as a Go module cache) is made writable and removed.
 6. `CHANGELOG.md`: a new `#### Permissions` subject section under `### Fixed` in `## [Unreleased]`,
@@ -148,8 +145,6 @@ warns on the next start exactly as today. Nothing is dropped silently.
   already carries, although the report is Unix.
 - 2026-12-30 (#1122): Immutable entries and entries owned by another user stay unremovable; chmod
   and attribute clearing cannot fix them and the existing warning is their report.
-- 2026-12-30 (#1122): `child.rs:64-73`'s warn-on-failure branch loses its only coverage: the
-  deleted test's scratch parent is the system temp dir, which cannot be made read-only.
 
 ## Testing Strategy
 
