@@ -25,9 +25,12 @@ whatever modes the model left inside it.
   (`core/export.rs:208`), a prepared plugin directory (`core/plugin_ops.rs:231`, `:872`) and the
   `claude-subscription` child temp directory
   (`core/providers/claude_subscription/child.rs:66`).
-- The existing test `a_failed_removal_keeps_the_lock_so_a_sweep_retries` (`scratch.rs:354-378`)
-  uses a `0500` subdirectory as the reason removal fails; once read-only trees are removed, its
-  `stuck` branch is never taken and it asserts nothing about the retry it was written for.
+- Two existing tests make the removal fail with a read-only directory, so both go red on every
+  non-root Unix run once the repair exists: `a_failed_removal_keeps_the_lock_so_a_sweep_retries`
+  (`scratch.rs:354-378`) uses a `0500` subdirectory, and
+  `a_scratch_that_cannot_be_removed_warns_with_the_error_chain`
+  (`core/providers/claude_subscription/child.rs:276-303`) uses a `0555` one and asserts exactly
+  one warning out of its `Scratch::drop`.
 
 ## Design
 
@@ -97,8 +100,9 @@ warns on the next start exactly as today. Nothing is dropped silently.
 2. Tests in `rust/fontaine-sdk/src/core/owner_only.rs`:
    - `a_read_only_tree_is_removed` — nested `0555` directories, a `0000` directory, `0444` files
      inside them; `remove_dir_all_retrying` returns `Ok` and the tree is gone.
-   - `a_symlink_in_the_tree_is_not_followed` — a symlink to a directory outside the tree; the
-     tree is removed and the outside directory keeps its mode and its content.
+   - `a_symlink_in_the_tree_is_not_followed` — a symlink to a directory outside the tree beside a
+     `0555` directory, so the first removal fails and the repair walk actually runs; the tree is
+     removed and the outside directory keeps its original mode and its content.
    - `a_read_only_file_is_removed` (`cfg(windows)`) — a file with the read-only attribute set.
 3. Tests in `rust/fontaine-sdk/src/core/scratch.rs`:
    - `a_dead_sessions_read_only_tree_is_swept` (regression for #1122, `cfg(unix)`): a dead
@@ -106,38 +110,43 @@ warns on the next start exactly as today. Nothing is dropped silently.
      and a free `.lock`; `sweep_stale` returns no warning and both directory and lock are gone.
    - `drop_removes_a_read_only_tree`: the same tree inside a live `Scratch`; dropping it removes
      the directory and the lock.
-   - Replace `a_failed_removal_keeps_the_lock_so_a_sweep_retries` with
-     `a_leftover_directory_with_a_free_lock_is_swept`, which writes the crashed-session state
-     (directory plus free lock file, no `Scratch`) directly and checks the sweep removes it. A
-     removal that fails as the owning user can no longer be produced without root or an immutable
-     attribute, so the old test's premise is gone.
-4. `docs/tools.md`: in the scratch directory section's cleanup bullet, say that a tree holding
+   - Rewrite `a_failed_removal_keeps_the_lock_so_a_sweep_retries` (`cfg(unix)`) to fail the removal
+     through the scratch parent instead of a read-only subdirectory: chmod the parent to `0500`,
+     drop the `Scratch`, assert the directory and the lock file are still there, restore `0700`,
+     then assert `sweep_stale` is empty and both are gone. Keep today's guard for a root user,
+     whose removal succeeds anyway.
+4. Tests in `rust/fontaine-sdk/src/core/providers/claude_subscription/child.rs`: delete
+   `a_scratch_that_cannot_be_removed_warns_with_the_error_chain` — its `0555` premise disappears
+   exactly as the scratch one's does, so the removal it needs to fail would succeed.
+5. `docs/tools.md`: in the scratch directory section's cleanup bullet, say that a tree holding
    read-only files or directories (such as a Go module cache) is made writable and removed.
+6. `CHANGELOG.md`: a `### Fixed` entry under `## [Unreleased]` saying a stale scratch directory
+   holding read-only files or directories (such as a Go module cache) is now made writable and
+   removed instead of surviving every sweep and warning on each start.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/owner_only.rs`
 - `rust/fontaine-sdk/src/core/scratch.rs` (tests)
+- `rust/fontaine-sdk/src/core/providers/claude_subscription/child.rs` (tests)
 - `docs/tools.md`
+- `CHANGELOG.md`
 
-## Trade-offs
+## Decisions
 
-- **Repair on failure, then retry `std::fs::remove_dir_all`** rather than a hand-written recursive
-  remover or an always-on `chmod -R u+w` pre-pass. Keeping the std remover keeps its fd-based
-  traversal and its resistance to a link swapped in mid-deletion, and leaves the happy path with
-  exactly today's work.
-- **Repair in the shared helper** rather than a scratch-only wrapper: the export, plugin and
-  `claude-subscription` callers have the same contract and would otherwise each need it.
-- **The walk works by path**, so a process of the same user could in principle swap a link in
-  between `file_type()` and `set_permissions`. Only the user's own processes can write the
-  0700 parent, and any directory such a swap could reach is one the user already owns and could
-  chmod directly, so the window is accepted rather than adding an `openat`/`fchmod` layer.
-- **Windows included** though the report is Unix: the same bug class, achieved with the
-  `windows_sys` dependency the crate already carries.
-- **Immutable entries and entries owned by another user stay unremovable**: chmod and attribute
-  clearing cannot fix them, and the existing warning is the right report.
-- **The sweep still warns once per start** for a tree it genuinely cannot remove; this change
-  fixes the removable ones, not the warning.
+- 2026-12-30 (#1122): Repair on a `PermissionDenied` failure and retry `std::fs::remove_dir_all`,
+  rather than a hand-written recursive remover or an always-on `chmod -R u+w` pre-pass; the std
+  remover's fd-based traversal and an unchanged happy path are kept.
+- 2026-12-30 (#1122): The walk works by path, so the path-swap window between `file_type()` and
+  `set_permissions` is accepted rather than adding an `openat`/`fchmod` layer: only the user's own
+  processes can write the 0700 parent, and any directory such a swap could reach is one the user
+  already owns and could chmod directly.
+- 2026-12-30 (#1122): Windows gets the same repair, through the `windows_sys` dependency the crate
+  already carries, although the report is Unix.
+- 2026-12-30 (#1122): Immutable entries and entries owned by another user stay unremovable; chmod
+  and attribute clearing cannot fix them and the existing warning is their report.
+- 2026-12-30 (#1122): `child.rs:64-73`'s warn-on-failure branch loses its only coverage: the
+  deleted test's scratch parent is the system temp dir, which cannot be made read-only.
 
 ## Documentation
 
@@ -152,3 +161,13 @@ warns on the next start exactly as today. Nothing is dropped silently.
   not that the repair pass ran, so they hold when a root user makes the first attempt succeed on
   its own.
 - No live service, network or container is involved.
+
+## Manual Verification
+
+None. The bug and its fix are mode bits inside a temporary directory, which the unit tests
+construct directly (a `0555` directory holding a `0444` file); there is no interactive surface or
+live service to confirm by hand.
+
+## Open Questions
+
+None.
