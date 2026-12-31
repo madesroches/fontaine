@@ -752,7 +752,8 @@ impl Session {
 
     /// Sends a prompt. The returned stream yields the turn's events and ends after its `result`.
     /// The first turn begins with `init`, and events emitted between turns (a usage pause or
-    /// resume) arrive on the next turn. A turn dropped before its `result` has the rest of its
+    /// resume) arrive on the next turn; a `usage_resumed` that ends the turn's own wait arrives on
+    /// that turn, before its `result`. A turn dropped before its `result` has the rest of its
     /// events skipped, so the next one starts at its own first event.
     pub fn send(&mut self, prompt: impl Into<String>) -> Turn<'_> {
         let pushed = self

@@ -237,7 +237,8 @@ a `result` whose `subtype` is `error_usage_limit` and whose `usage_limit` object
 `account`, its `role` (`main` or `guardian`), the `reset_at` time (Unix epoch seconds, or null) and
 how the wait `end`ed. A guardian-side pause that ends this way ends the run too, so the model
 cannot go on making gated calls that are denied. `stream-json` output carries `usage_paused` and
-`usage_resumed` events around a wait. Time spent waiting is not counted as a subagent's run time.
+`usage_resumed` events around a wait; a `usage_resumed` that ends the run is streamed before the
+`result` that reports it. Time spent waiting is not counted as a subagent's run time.
 
 An unattended run needs a limit on the wait, which is why `max_usage_wait_secs` is user-scope: a
 project file may set `on_usage_limit = "exit"` but nothing that makes a run wait longer.
