@@ -79,8 +79,12 @@ pub struct RevivalRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildReport {
     pub status: ChildStatus,
-    /// What the child said last. Partial when `status` is not `Done`.
+    /// The report delivered to the caller: the child's handback when it made one, else its
+    /// closing text. Partial when `status` is not `Done`.
     pub text: String,
+    /// The child's last assistant text when it differs from the delivered report, such as the
+    /// closing words of a run a handback ended.
+    pub closing: Option<String>,
     /// Why it stopped early, or how it failed.
     pub reason: Option<String>,
 }

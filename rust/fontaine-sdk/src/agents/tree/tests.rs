@@ -179,6 +179,7 @@ fn a_finished_agent_frees_its_place() {
         ChildReport {
             status: ChildStatus::Done,
             text: "ok".into(),
+            closing: None,
             reason: None,
         },
     );
@@ -413,6 +414,7 @@ fn a_chosen_name_is_checked_for_shape_and_reserved_words() {
             ChildReport {
                 status: ChildStatus::Done,
                 text: String::new(),
+                closing: None,
                 reason: None,
             },
         );
@@ -432,6 +434,7 @@ fn a_taken_name_is_refused_even_after_its_agent_ended() {
         ChildReport {
             status: ChildStatus::Done,
             text: String::new(),
+            closing: None,
             reason: None,
         },
     );
@@ -652,6 +655,7 @@ fn done(text: &str) -> ChildReport {
     ChildReport {
         status: ChildStatus::Done,
         text: text.into(),
+        closing: None,
         reason: None,
     }
 }
@@ -846,6 +850,7 @@ fn report(status: ChildStatus) -> ChildReport {
     ChildReport {
         status,
         text: "done".into(),
+        closing: None,
         reason: None,
     }
 }
@@ -1587,6 +1592,7 @@ fn nothing_reserves_or_resumes_once_shutdown_is_latched() {
             ChildReport {
                 status: ChildStatus::Done,
                 text: String::new(),
+                closing: None,
                 reason: None,
             },
         );

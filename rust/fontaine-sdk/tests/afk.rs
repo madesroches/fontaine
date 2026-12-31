@@ -711,21 +711,21 @@ async fn the_outcome_stage_records_how_each_allowed_call_ended() {
         requires_user_interaction: false,
         synthetic,
     };
-    rig.state.set_current_call(ROOT_AGENT, "t1".into());
+    rig.state.set_current_call(ROOT_AGENT, "t1".into(), true);
     let _ = results
         .run(view(false), Ok(rig_core::tool::ToolOutput::text("fine")))
         .await;
-    rig.state.set_current_call(ROOT_AGENT, "t2".into());
+    rig.state.set_current_call(ROOT_AGENT, "t2".into(), true);
     let _ = results
         .run(
             view(false),
             Err(rig_core::tool::ToolExecutionError::refused("no")),
         )
         .await;
-    rig.state.set_current_call(ROOT_AGENT, "t3".into());
+    rig.state.set_current_call(ROOT_AGENT, "t3".into(), true);
     results.cancelled(view(false));
     // Text the harness screened for a prompt is no call's result.
-    rig.state.set_current_call(ROOT_AGENT, "t4".into());
+    rig.state.set_current_call(ROOT_AGENT, "t4".into(), true);
     let _ = results
         .run(view(true), Ok(rig_core::tool::ToolOutput::text("note")))
         .await;

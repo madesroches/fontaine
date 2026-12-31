@@ -97,6 +97,7 @@ impl FakeChild {
         self.report.send_replace(Some(ChildReport {
             status,
             text: text.to_string(),
+            closing: None,
             reason: match status {
                 ChildStatus::BudgetExhausted => Some("its budget is spent".into()),
                 ChildStatus::Failed => Some("the provider is down".into()),
@@ -476,7 +477,8 @@ async fn the_runner_gets_type_mode_budget_a_cut_toolset_and_the_roots_ledger() {
             "write",
             "shell",
             "agent",
-            "send_message"
+            "send_message",
+            "subagent_handback"
         ]
     );
     // The intent a guardian would use comes from the root's human messages alone.

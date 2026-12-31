@@ -40,6 +40,7 @@ use crate::core::child_runner::{CoreChildRunner, CoreWake, LedgerWindow};
 use crate::core::config::{Config, DraftsMode};
 use crate::core::fork_context::ParentContextHook;
 use crate::core::gate::{AFK_STOPPED_MESSAGE, SessionState};
+use crate::core::handback::SubagentHandbackTool;
 use crate::core::instructions::{self, InstructionStage, Loaded, Sources};
 use crate::core::memory;
 use crate::core::memory_tool::MemoryTool;
@@ -81,7 +82,11 @@ impl AgentHook for CurrentCall {
                 .tool_context()
                 .and_then(|context| context.get::<AgentId>().ok().flatten())
                 .map_or_else(|| ROOT_AGENT.to_string(), |id| id.0);
-            self.state.set_current_call(&agent, call.to_string());
+            self.state.set_current_call(
+                &agent,
+                call.to_string(),
+                event.tool_name() != Some(crate::tools::descriptor::SUBAGENT_HANDBACK),
+            );
         }
         DispatchAction::Proceed
     }
@@ -135,6 +140,8 @@ pub(super) struct Parts<'a> {
     pub(super) config: &'a Config,
     pub(super) session: &'a Session,
     pub(super) tool_server: &'a ToolServerHandle,
+    /// The child-only tools, registered beside the root's and never advertised to it.
+    pub(super) child_tools: &'a ToolServerHandle,
     pub(super) results: &'a Arc<ResultPipeline>,
     pub(super) skills: &'a Arc<SkillRuntime>,
     pub(super) approver: &'a Arc<dyn Approver>,
@@ -341,7 +348,18 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
         kills: p.kills.clone(),
     })
     .map_err(RuntimeError::new)?;
+    install_tools(p, registered);
+    Ok(())
+}
+
+/// Puts each registered tool on the server its holder may see: the handback tool on the
+/// child-only server, the rest on the root's, narrowed by `--tools`.
+fn install_tools(p: &Parts<'_>, registered: Vec<crate::tools::builtins::Registered>) {
     for tool in registered {
+        if tool.name == crate::tools::descriptor::SUBAGENT_HANDBACK {
+            p.child_tools.add_dynamic_tool(tool.tool);
+            continue;
+        }
         // `tool_search` serves the MCP tools, which this does not restrict.
         if let Some(only) = &p.setup.root_tools
             && tool.name != crate::tools::mcp::TOOL_SEARCH
@@ -354,7 +372,6 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
         }
         p.tool_server.add_dynamic_tool(tool.tool);
     }
-    Ok(())
 }
 
 fn extension_tools(p: &Parts<'_>, spawner: Spawner) -> Vec<ExtensionTool> {
@@ -370,6 +387,9 @@ fn extension_tools(p: &Parts<'_>, spawner: Spawner) -> Vec<ExtensionTool> {
         }),
         ExtensionTool::new(SendMessageTool {
             spawner: spawner.clone(),
+        }),
+        ExtensionTool::new(SubagentHandbackTool {
+            state: p.state.clone(),
         }),
         ExtensionTool::new(AskUserTool {
             source: Arc::new(HumanQuestions::new(

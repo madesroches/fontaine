@@ -67,7 +67,7 @@ pub fn is_shell_class(name: &str) -> bool {
 
 /// Tools that only reach agents of the same tree: every call those agents make is gated on its
 /// own, so the permission gate lets these through without a guardian verdict or a prompt.
-const COORDINATION: [&str; 2] = ["send_message", "board_update"];
+const COORDINATION: [&str; 3] = ["send_message", "board_update", SUBAGENT_HANDBACK];
 
 /// The tools that start, wait for and stop subagents. On a toolset whose other tools are all
 /// read-only they change nothing themselves: each child's tools are cut to its parent's and every
@@ -76,6 +76,9 @@ const SPAWN_CONTROL: [&str; 3] = ["agent", "job_output", "job_cancel"];
 
 /// The tool that queues a redacted bug-report draft in the data directory for the user to review.
 pub const DRAFT_BUG_REPORT: &str = "draft_bug_report";
+
+/// The subagent-only tool that hands a final report to the agent that started the child.
+pub const SUBAGENT_HANDBACK: &str = "subagent_handback";
 
 /// Whether the tool named `name` is an agent-coordination tool.
 pub fn is_coordination(name: &str) -> bool {
@@ -288,6 +291,17 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["SendMessage"],
+        ToolKind::Other,
+    ),
+    // Reports only to the calling child's parent in the same tree; the parent reads it through
+    // the result pipeline like any other note.
+    row(
+        SUBAGENT_HANDBACK,
+        RiskClass::Arbitrary,
+        true,
+        Destructive::Always,
+        Specifier::None,
+        &["SubagentHandback"],
         ToolKind::Other,
     ),
     row(

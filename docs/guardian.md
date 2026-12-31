@@ -8,7 +8,7 @@ from being the only thing standing between a model and your machine.
 
 A call reaches the guardian in `auto` mode. The [deterministic floor](permissions.md#the-pipeline) (deny and ask
 rules, protected-path handling), the read-only fast path (which includes a spawn of
-an agent type that can only read, and excludes reads of secret files such as `.env`), every other `agent` spawn, the coordination tools (`send_message` and `board_update`) and the shell
+an agent type that can only read, and excludes reads of secret files such as `.env`), every other `agent` spawn, the coordination tools (`send_message`, `board_update` and `subagent_handback`) and the shell
 pre-classifier all run first, in every mode; the guardian never sees a call they decided. In `auto`
 it also does not see file-tool edits to any file in your workspace, tracked by git or not,
 writes into the session scratch directory, or a shell call that Fontaine parses in full and that is
@@ -265,7 +265,7 @@ than its parent's, so judging the prompt would only repeat that coverage. `auto`
 the spawn (`tier = spawn`) after the deny and ask rules and hooks; `manual` and `acceptEdits` ask
 you (see [the pipeline](permissions.md#the-pipeline)).
 
-`send_message` and `board_update` are never shown to the guardian either. They reach only agents of
+`send_message`, `board_update` and `subagent_handback` are never shown to the guardian either. They reach only the caller and agents of
 the same tree, whose calls are each gated, so every mode runs them after the deny and ask rules and
 hooks with `tier = coordination` (see [the pipeline](permissions.md#the-pipeline)).
 

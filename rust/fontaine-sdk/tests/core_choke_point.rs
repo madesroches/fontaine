@@ -20,6 +20,8 @@ use fontaine_sdk::agents::spawn::{AgentTool, SendMessageTool, Spawner};
 use fontaine_sdk::agents::tools::{BoardShowTool, BoardUpdateTool};
 use fontaine_sdk::agents::tree::{AgentTree, Limits};
 use fontaine_sdk::core::config::PermissionMode::{self, Manual};
+use fontaine_sdk::core::gate::SessionState;
+use fontaine_sdk::core::handback::SubagentHandbackTool;
 use fontaine_sdk::core::memory_tool::MemoryTool;
 use fontaine_sdk::core::questions::HumanQuestions;
 use fontaine_sdk::core::tier::Tier;
@@ -139,17 +141,24 @@ impl DraftSink for NoDrafts {
     }
 }
 
-fn extension() -> ExtensionTools {
-    extension_asking(AskUserTool {
-        source: Arc::new(NoQuestions),
-    })
+fn extension(state: &Arc<SessionState>) -> ExtensionTools {
+    extension_asking(
+        AskUserTool {
+            source: Arc::new(NoQuestions),
+        },
+        state,
+    )
 }
 
-fn extension_asking(ask_user: AskUserTool) -> ExtensionTools {
-    extension_memory(ask_user, true)
+fn extension_asking(ask_user: AskUserTool, state: &Arc<SessionState>) -> ExtensionTools {
+    extension_memory(ask_user, true, state)
 }
 
-fn extension_memory(ask_user: AskUserTool, with_memory: bool) -> ExtensionTools {
+fn extension_memory(
+    ask_user: AskUserTool,
+    with_memory: bool,
+    state: &Arc<SessionState>,
+) -> ExtensionTools {
     let tree = Arc::new(AgentTree::builder(Limits::default(), 1).build());
     let spawner = Spawner {
         tree: tree.clone(),
@@ -164,6 +173,9 @@ fn extension_memory(ask_user: AskUserTool, with_memory: bool) -> ExtensionTools 
         }),
         ExtensionTool::new(SendMessageTool {
             spawner: spawner.clone(),
+        }),
+        ExtensionTool::new(SubagentHandbackTool {
+            state: state.clone(),
         }),
         ExtensionTool::new(BoardShowTool { tree: tree.clone() }),
         ExtensionTool::new(BoardUpdateTool { spawner }),
@@ -236,7 +248,7 @@ fn params(rig: &Rig) -> RegistryParams {
         agent_kills: None,
         wait_wake: None,
         network: Default::default(),
-        extension: Some(extension()),
+        extension: Some(extension(&rig.state)),
         host_tools: Vec::new(),
         pre_images: None,
         kills: Arc::new(fontaine_sdk::tools::kills::KillSwitches::new()),
@@ -268,6 +280,7 @@ fn the_registered_set_is_the_phase_two_table_plus_exactly_the_extension_tools() 
         "agent",
         "skill",
         "send_message",
+        "subagent_handback",
         "board_show",
         "board_update",
         "ask_user_question",
@@ -352,13 +365,13 @@ fn a_memory_root_adds_exactly_memory_with_its_descriptor_class() {
         source: Arc::new(NoQuestions),
     };
     let mut p = params(&rig);
-    p.extension = Some(extension_memory(ask, false));
+    p.extension = Some(extension_memory(ask, false, &rig.state));
     let plain: BTreeSet<&str> = registry(p).unwrap().iter().map(|t| t.name).collect();
     assert!(!plain.contains("memory"));
 
     // With the store the session would have, exactly `memory` joins, at its descriptor class.
     let mut p = params(&rig);
-    p.extension = Some(extension());
+    p.extension = Some(extension(&rig.state));
     let tools = registry(p).unwrap();
     let offered: BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
     assert_eq!(&offered - &plain, BTreeSet::from(["memory"]));
@@ -415,7 +428,7 @@ fn a_configured_language_server_adds_exactly_lsp_with_its_descriptor_class() {
         .collect();
     assert!(!plain.contains("lsp"));
     let mut p = params(&rig);
-    let mut extension = extension();
+    let mut extension = extension(&rig.state);
     extension.0.push(ExtensionTool::new(lsp_tool(&rig)));
     p.extension = Some(extension);
     let tools = registry(p).unwrap();
@@ -454,7 +467,7 @@ fn every_registered_tool_has_a_descriptor_row_and_its_class() {
     let rig = Rig::new(Manual);
     let mut p = params(&rig);
     p.websearch = Some(searxng());
-    let mut extension = extension();
+    let mut extension = extension(&rig.state);
     extension.0.push(ExtensionTool::new(lsp_tool(&rig)));
     p.extension = Some(extension);
     for tool in registry(p).unwrap() {
@@ -658,13 +671,16 @@ fn one_question() -> serde_json::Value {
 
 async fn run_ask(rig: &Rig, context: &mut ToolContext) -> Result<String, String> {
     let mut p = params(rig);
-    p.extension = Some(extension_asking(AskUserTool {
-        source: Arc::new(HumanQuestions::new(
-            rig.approver.clone(),
-            rig.state.clone(),
-            fontaine_sdk::core::permissions::HumanChannel::Present,
-        )),
-    }));
+    p.extension = Some(extension_asking(
+        AskUserTool {
+            source: Arc::new(HumanQuestions::new(
+                rig.approver.clone(),
+                rig.state.clone(),
+                fontaine_sdk::core::permissions::HumanChannel::Present,
+            )),
+        },
+        &rig.state,
+    ));
     let tools = registry(p).unwrap();
     let tool = tools
         .iter()

@@ -281,6 +281,8 @@ pub struct AgentRuntime {
     seen: Seen,
     pub(crate) setup: Setup,
     tool_server: ToolServerHandle,
+    /// The child-only tools, registered beside the root's and never advertised to it.
+    child_tools: ToolServerHandle,
     results: Arc<ResultPipeline>,
     /// The session's kill switches: the child runner registers each subagent, and the tool
     /// choke point and the MCP guard cut a killed agent's in-flight calls short.
@@ -426,20 +428,41 @@ fn warn_if_provider_injects(setup: &AgentSetup) {
     }
 }
 
+fn support(
+    deps: &ChildDeps<'_>,
+    tool_server: &ToolServerHandle,
+    child_tools: &ToolServerHandle,
+    setup: &AgentSetup,
+    mcp: &mcp_supervisor::McpServers,
+) -> (
+    Arc<RwLock<MainModel>>,
+    Arc<CoreChildRunner>,
+    Arc<KillSwitches>,
+) {
+    setup::subagent_support(
+        deps,
+        tool_server,
+        child_tools,
+        &setup.models,
+        &setup.config,
+        mcp,
+    )
+}
+
 impl AgentRuntime {
     pub fn new(mut setup: AgentSetup) -> Result<AgentRuntime, RuntimeError> {
         setup::prepare(&mut setup);
         let plugin_state = PluginState::at_start(&setup);
         let parts = setup::agent_tree(&setup);
-        let (tree, tool_server) = (parts.tree, parts.tool_server);
+        let (tree, tool_server, child_tools) = (parts.tree, parts.tool_server, parts.child_tools);
         let (agent_types, state) = setup::session_types_and_state(&mut setup, &tree, parts.mode)?;
         let gates = setup::gates(&mut setup, &tree, &state)?;
-        let (exts, skills) = ext_runtimes(setup.extensions, &state, setup.project_executables);
+        let extensions = std::mem::take(&mut setup.extensions);
+        let (exts, skills) = ext_runtimes(extensions, &state, setup.project_executables);
         let (steering, seen, mcp) = (Steering::default(), Seen::default(), McpServers::default());
         let (retained, approver) = (&gates.retained, &setup.approver);
         let deps = ChildDeps::new(retained, &state, approver, &steering, &gates.results, &exts);
-        let (main, runner, kills) =
-            setup::subagent_support(&deps, &tool_server, &setup.models, &setup.config, &mcp);
+        let (main, runner, kills) = support(&deps, &tool_server, &child_tools, &setup, &mcp);
         setup::wire_session(&tree, &gates, &runner);
         let (agent, pieces, loaded, native) = build_agent(&Parts {
             setup: &gates.retained,
@@ -451,6 +474,7 @@ impl AgentRuntime {
             config: &setup.config,
             session: &setup.session,
             tool_server: &tool_server,
+            child_tools: &child_tools,
             results: &gates.results,
             skills: &skills,
             approver: &setup.approver,
@@ -489,6 +513,7 @@ impl AgentRuntime {
             seen,
             setup: gates.retained,
             tool_server,
+            child_tools,
             results: gates.results,
             kills,
             llm_scanner: gates.llm_scanner,
@@ -522,6 +547,7 @@ impl AgentRuntime {
             config: &self.config,
             session: &self.session,
             tool_server: &self.tool_server,
+            child_tools: &self.child_tools,
             results: &self.results,
             skills: &self.skills,
             approver: &self.approver,

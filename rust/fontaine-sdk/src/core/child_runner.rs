@@ -320,6 +320,9 @@ type Preamble = Arc<dyn Fn(&AgentType, bool) -> String + Send + Sync>;
 pub struct ChildContext {
     pub state: Arc<SessionState>,
     pub tool_server: ToolServerHandle,
+    /// The tools only a child may hold, beside the root's: the child runner cuts a child's set
+    /// from both.
+    pub child_tools: ToolServerHandle,
     pub main: Arc<RwLock<MainModel>>,
     pub switcher: Option<SharedSwitcher>,
     /// The roles and chains of a session with no switcher; with one, they are read through it
@@ -357,9 +360,14 @@ pub struct CoreChildRunner {
     pub context: Arc<ChildContext>,
 }
 
-/// A copy of the parent's tool set cut down to `names`. The tools are the parent's own wrapped
-/// ones, so a child's calls reach the same gate; only the set is smaller.
-fn fork_tools(root: &ToolServerHandle, names: &[String]) -> ToolServerHandle {
+/// A copy of the parent's tool set cut down to `names`, plus the child-only tools named there.
+/// The tools are the parent's own wrapped ones, so a child's calls reach the same gate; only
+/// the set is smaller.
+fn fork_tools(
+    root: &ToolServerHandle,
+    child_only: &ToolServerHandle,
+    names: &[String],
+) -> ToolServerHandle {
     let mut set = root.toolset();
     let unwanted: Vec<String> = set
         .names()
@@ -368,6 +376,15 @@ fn fork_tools(root: &ToolServerHandle, names: &[String]) -> ToolServerHandle {
         .collect();
     for name in unwanted {
         set.remove_tool(&name);
+    }
+    let extra = child_only.toolset();
+    for name in extra.names() {
+        if names.iter().any(|wanted| wanted == name)
+            && !set.contains(name)
+            && let Some(tool) = extra.get(name)
+        {
+            set.add_registered_tool(tool.clone());
+        }
     }
     let handle = ToolServer::new().run();
     handle.add_tools(set);
@@ -656,6 +673,8 @@ struct ChildRun {
 /// Starts one run of the child in the background; the run records its own end. The span closes
 /// with the run, so nothing but the task holds it.
 fn launch(shared: Arc<RunShared>, prompt: String, span: tracing::Span) {
+    // A new run starts with no report handed back; a resumed run may hand one back again.
+    shared.state.take_handback(&shared.id);
     let kill = shared.kill.subscribe();
     let task_slot = shared.clone();
     let task = tokio::spawn(
@@ -752,6 +771,7 @@ impl ChildHandle for ChildRun {
                     return ChildReport {
                         status: ChildStatus::Failed,
                         text: String::new(),
+                        closing: None,
                         reason: Some("the subagent's task ended without a report".into()),
                     };
                 }
@@ -927,7 +947,7 @@ impl CoreChildRunner {
         let served = served_of(list.as_ref(), &model);
         let child = child_model(context, id, agent_type, &model, served, &budget);
         let cost = child.cost;
-        let tools = fork_tools(&context.tool_server, tools);
+        let tools = fork_tools(&context.tool_server, &context.child_tools, tools);
         // A child loads only the deferred tools its own toolset holds, and starts with none.
         // Names, not the handle: the closure outlives the child in the session-long map and a
         // handle would keep the pruned child's forked tool set alive.
@@ -1185,6 +1205,11 @@ async fn run_child(
                 // Partial text only labels an interrupted child's report; a stale value is harmless.
                 *lock_recovering(&seen) = text.clone();
             }
+            let handed_back = matches!(
+                &event,
+                SessionEvent::ToolResult { tool, success: true, .. }
+                    if tool == crate::tools::descriptor::SUBAGENT_HANDBACK
+            );
             if let SessionEvent::Usage { .. } = &event {
                 budget_tree.set_context(
                     &view_id,
@@ -1195,9 +1220,9 @@ async fn run_child(
                 );
             }
             view_state.emit_agent_event(&view_id, AgentViewEvent::Event(event));
-            // A spent budget ends the run at the next event: the guardian's calls for this child
-            // count against it too.
-            if budget_tree.exhausted_of(&view_id).is_some() {
+            // A spent budget or a handed-back report ends the run at the next event: the
+            // guardian's calls for this child count against the budget too.
+            if handed_back || budget_tree.exhausted_of(&view_id).is_some() {
                 Flow::Stop
             } else {
                 Flow::Continue
@@ -1317,7 +1342,8 @@ async fn run_child(
     // A temperature stop ends every agent's run at its next dispatch, which can come before the
     // surface's stop handler kills the tree; the stop is the kill either way.
     let killed = *kill.borrow() || state.afk.snapshot().stopped.is_some();
-    child_report(&tree, id, outcome, partial, killed)
+    let handback = state.take_handback(id);
+    child_report(&tree, id, outcome, partial, killed, handback)
 }
 
 /// Moves a child whose model could not serve to the next entry of its list that can serve,
@@ -1506,40 +1532,58 @@ async fn switch_child(
 
 /// How a child's run reads once it has settled. A kill that fired first settles the report as
 /// `Killed` whatever the outcome was, including an answer that completed concurrently with the
-/// kill; the tree already showed the node `Killed` the moment the human stopped it.
+/// kill; the tree already showed the node `Killed` the moment the human stopped it. A report
+/// handed back replaces the closing text unless the run failed or was killed.
 fn child_report(
     tree: &AgentTree,
     id: &str,
     outcome: Option<TurnOutcome>,
     partial: String,
     killed: bool,
+    handback: Option<String>,
 ) -> ChildReport {
     if killed || outcome.is_none() {
         return ChildReport {
             status: ChildStatus::Killed,
             text: partial,
+            closing: None,
             reason: Some(KILL_REASON.into()),
         };
     }
-    match outcome.expect("a live outcome when the kill flag is clear") {
+    let outcome = outcome.expect("a live outcome when the kill flag is clear");
+    if !matches!(outcome, TurnOutcome::Failed(_))
+        && let Some(text) = handback
+    {
+        return ChildReport {
+            status: ChildStatus::Done,
+            text,
+            closing: (!partial.is_empty()).then_some(partial),
+            reason: None,
+        };
+    }
+    match outcome {
         TurnOutcome::Answer(text) => ChildReport {
             status: ChildStatus::Done,
             text,
+            closing: None,
             reason: None,
         },
         TurnOutcome::Stopped => ChildReport {
             status: ChildStatus::BudgetExhausted,
             text: partial,
+            closing: None,
             reason: tree.exhausted_of(id).map(|why| why.describe()),
         },
         TurnOutcome::MaxTurns(_) => ChildReport {
             status: ChildStatus::BudgetExhausted,
             text: partial,
+            closing: None,
             reason: Some("it reached the limit on model calls".into()),
         },
         TurnOutcome::Failed(failure) => ChildReport {
             status: ChildStatus::Failed,
             text: partial,
+            closing: None,
             reason: Some(failure.message),
         },
     }
@@ -1696,6 +1740,7 @@ mod tests {
             Some(TurnOutcome::Failed("the run was cancelled".into())),
             String::new(),
             true,
+            None,
         );
         assert_eq!(report.status, ChildStatus::Killed);
         assert_eq!(report.reason.as_deref(), Some(KILL_REASON));
@@ -1706,11 +1751,12 @@ mod tests {
             Some(TurnOutcome::Answer("too late".into())),
             "partial".into(),
             true,
+            None,
         );
         assert_eq!(report.status, ChildStatus::Killed);
         assert_eq!(report.text, "partial");
         // A dropped, never-settled run is a kill.
-        let report = child_report(&tree, "agent-1", None, String::new(), true);
+        let report = child_report(&tree, "agent-1", None, String::new(), true, None);
         assert_eq!(report.status, ChildStatus::Killed);
     }
 
@@ -1780,6 +1826,7 @@ mod tests {
             Some(TurnOutcome::Answer("done".into())),
             String::new(),
             false,
+            None,
         );
         assert_eq!(report.status, ChildStatus::Done);
         assert_eq!(report.text, "done");
@@ -1789,9 +1836,62 @@ mod tests {
             Some(TurnOutcome::Failed("provider error".into())),
             "partial".into(),
             false,
+            None,
         );
         assert_eq!(report.status, ChildStatus::Failed);
         assert_eq!(report.text, "partial");
+    }
+
+    #[test]
+    fn a_handback_turns_a_stopped_run_into_a_done_report_with_the_closing_text_kept() {
+        let tree = tree();
+        let report = child_report(
+            &tree,
+            "agent-1",
+            Some(TurnOutcome::Stopped),
+            "closing words".into(),
+            false,
+            Some("the full report".into()),
+        );
+        assert_eq!(report.status, ChildStatus::Done);
+        assert_eq!(report.text, "the full report");
+        assert_eq!(report.closing.as_deref(), Some("closing words"));
+        assert_eq!(report.reason, None);
+
+        // A handback that ended a run with no assistant text has no closing text.
+        let report = child_report(
+            &tree,
+            "agent-1",
+            Some(TurnOutcome::Stopped),
+            String::new(),
+            false,
+            Some("the full report".into()),
+        );
+        assert_eq!(report.closing, None);
+
+        // A kill still wins over a recorded handback.
+        let report = child_report(
+            &tree,
+            "agent-1",
+            Some(TurnOutcome::Stopped),
+            "closing words".into(),
+            true,
+            Some("the full report".into()),
+        );
+        assert_eq!(report.status, ChildStatus::Killed);
+        assert_eq!(report.text, "closing words");
+
+        // A stopped run with no handback stays a spent budget.
+        let report = child_report(
+            &tree,
+            "agent-1",
+            Some(TurnOutcome::Stopped),
+            "closing words".into(),
+            false,
+            None,
+        );
+        assert_eq!(report.status, ChildStatus::BudgetExhausted);
+        assert_eq!(report.closing, None);
     }
 
     #[test]

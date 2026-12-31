@@ -5,10 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::tools::descriptor::SUBAGENT_HANDBACK;
 use crate::tools::mcp::TOOL_SEARCH;
 
 use crate::agents::effort::Effort;
-use crate::agents::mode::ModeSetting;
+use crate::agents::mode::{Ladder, ModeSetting};
 
 /// The model an agent runs on. `agents` knows no roles, so a role name or a list stays
 /// text here and the session resolves it.
@@ -287,7 +288,10 @@ impl AgentType {
         for tool in parent {
             // `tools: None` types inherit everything else, so the strip lives here rather
             // than in each type.
-            if ROOT_ONLY.contains(&tool.as_str()) || tool == TOOL_SEARCH {
+            if ROOT_ONLY.contains(&tool.as_str())
+                || tool == TOOL_SEARCH
+                || tool == SUBAGENT_HANDBACK
+            {
                 continue;
             }
             let named = wanted
@@ -309,6 +313,17 @@ impl AgentType {
         out
     }
 
+    /// The tools a child of this type is actually spawned with: [`toolset`](Self::toolset) plus
+    /// the subagent-only handback tool when it is granted. The type's own `tools` and
+    /// `disallowedTools` neither add nor remove it.
+    pub fn child_toolset(&self, parent: &[String], handback: bool) -> Vec<String> {
+        let mut tools = self.toolset(parent);
+        if handback && !tools.iter().any(|tool| tool == SUBAGENT_HANDBACK) {
+            tools.push(SUBAGENT_HANDBACK.to_string());
+        }
+        tools
+    }
+
     /// Whether a per-call `model` may replace this type's model. A repository's, a plugin's or a
     /// host program's type stays on the session model: it must not end up on a model it steered.
     pub fn accepts_model_override(&self) -> bool {
@@ -317,6 +332,12 @@ impl AgentType {
             TypeOrigin::ProjectFile(_) | TypeOrigin::PluginFile(_) | TypeOrigin::Session => false,
         }
     }
+}
+
+/// Whether a type is granted the subagent-only handback tool in `mode`: on the auto rung, and
+/// never to a fork.
+pub fn handback_granted(agent_type: &AgentType, mode: Ladder) -> bool {
+    mode == Ladder::Auto && !agent_type.inherits_context
 }
 
 /// The tools of the built-in `explore`; `reviewer` starts from the same set.
@@ -841,6 +862,62 @@ mod tests {
         let types = AgentTypes::builtin();
         let explore = types.get("explore").unwrap();
         assert_eq!(explore.model, Some(ModelSpec::Main));
+    }
+
+    #[test]
+    fn handback_is_granted_only_on_the_auto_rung_and_never_to_a_fork() {
+        let types = AgentTypes::builtin();
+        let explore = types.get("explore").unwrap();
+        let fork = types.get(FORK_TYPE).unwrap();
+        assert!(handback_granted(explore, Ladder::Auto));
+        for mode in [Ladder::DontAsk, Ladder::Manual, Ladder::AcceptEdits] {
+            assert!(!handback_granted(explore, mode), "{mode:?}");
+        }
+        for mode in [
+            Ladder::DontAsk,
+            Ladder::Manual,
+            Ladder::AcceptEdits,
+            Ladder::Auto,
+        ] {
+            assert!(!handback_granted(fork, mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn child_toolset_appends_handback_only_when_granted() {
+        let parent = names(&["read", "shell"]);
+        let mut ty = AgentTypes::builtin().get("worker").unwrap().clone();
+        ty.tools = Some(names(&["read"]));
+        ty.disallowed = names(&["subagent_handback"]);
+        assert_eq!(
+            ty.child_toolset(&parent, true),
+            names(&["read", "subagent_handback"])
+        );
+        assert_eq!(ty.child_toolset(&parent, false), names(&["read"]));
+        let fork = AgentTypes::builtin().get(FORK_TYPE).unwrap().clone();
+        assert!(!handback_granted(&fork, Ladder::Auto));
+        assert_eq!(fork.child_toolset(&parent, false), parent);
+        assert_eq!(
+            fork.child_toolset(&parent, true),
+            names(&["read", "shell", "subagent_handback"])
+        );
+    }
+
+    #[test]
+    fn a_parents_handback_never_leaks_into_a_types_toolset() {
+        let parent = names(&["read", "subagent_handback"]);
+        let mut types = AgentTypes::builtin();
+        let mut open = types.get("worker").unwrap().clone();
+        open.name = "open".into();
+        open.tools = None;
+        types.insert(open);
+        for ty in types.iter() {
+            assert!(
+                !ty.toolset(&parent).contains(&SUBAGENT_HANDBACK.to_string()),
+                "{}",
+                ty.name
+            );
+        }
     }
 
     #[test]

@@ -262,6 +262,8 @@ the subagent completion telemetry carries none, so this is the whole of the excl
   only when a run finishes, a stopped run's stream is dropped before that, and `RecoveryHook`
   appends only on `SettledOutcome::Error`); persisting a stopped run would be new persistence
   machinery outside this issue, and a test pins the resumed child's context.
+- Implementation: `watch_report` lives in `agents/spawn.rs`, not `agents/runner.rs`, so the closing-text fallback is wired there.
+- Implementation: `child_toolset` is a method on `AgentType` (`&self, parent: &[String], handback: bool`), with `handback_granted(agent_type, mode)` as a free function; the existing `toolset` signature and tests stay as they are.
 
 ## Implementation Steps
 

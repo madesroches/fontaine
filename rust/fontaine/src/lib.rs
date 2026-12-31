@@ -206,6 +206,15 @@ fn tool_list(cli: &Cli) -> Result<Option<Vec<String>>, String> {
             "`--tools`: `{tool}` is an MCP tool; `--tools` names built-in tools, and MCP servers are governed by the MCP configuration"
         ));
     }
+    if let Some(tool) = tools
+        .iter()
+        .flatten()
+        .find(|tool| *tool == fontaine_sdk::tools::descriptor::SUBAGENT_HANDBACK)
+    {
+        return Err(format!(
+            "`--tools`: `{tool}` is a subagent's tool; only a subagent reporting to the agent that started it can call it"
+        ));
+    }
     Ok(tools)
 }
 

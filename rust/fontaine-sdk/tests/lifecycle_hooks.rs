@@ -15,9 +15,9 @@ use common::Recording;
 use common::pipeline::{Options, Rig};
 use fontaine_sdk::agents::spawn::LifecycleGate;
 use fontaine_sdk::agents::tasks::{QualityGate, Task, TaskStatus};
-use fontaine_sdk::core::config::PermissionMode::Manual;
+use fontaine_sdk::core::config::PermissionMode::{Auto, Manual};
 use fontaine_sdk::core::config::{HandlerKind, Hook, HookEvent, Origin, Slot};
-use fontaine_sdk::core::models::{GuardianModel, ModelHandle, ModelRef};
+use fontaine_sdk::core::models::{CostBasis, GuardianModel, ModelHandle, ModelRef};
 use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::user_hooks::{
     self, CompactGate, HookDeps, HookProcess, LifecycleBuilder, LifecycleHooks, PostHookStage,
@@ -27,7 +27,8 @@ use fontaine_sdk::tools::gate::{CallView, ROOT_AGENT};
 use fontaine_sdk::tools::result_pipeline::{ResultPipeline, StageKind};
 use fontaine_sdk::tools::risk::RiskClass;
 use fontaine_testkit::example_bin;
-use rig_core::test_utils::{MockCompletionModel, MockTurn};
+use rig_core::completion::Usage;
+use rig_core::test_utils::{MockCompletionModel, MockStreamEvent, MockTurn, mock_final};
 use rig_core::tool::ToolOutput;
 use serde_json::{Value, json};
 
@@ -278,7 +279,9 @@ async fn a_stop_hook_that_always_blocks_is_let_go_after_eight_and_tool_calls_res
         .collect();
     assert_eq!(warned.len(), 1, "warned once");
     // The agent worked since the previous stop: it is not looping.
-    f.rig.state.set_current_call(ROOT_AGENT, "call-1".into());
+    f.rig
+        .state
+        .set_current_call(ROOT_AGENT, "call-1".into(), true);
     assert!(lifecycle.stop("a").await.is_some());
     // A human prompt starts the count again.
     for _ in 0..7 {
@@ -1418,4 +1421,194 @@ async fn a_threshold_compactions_hook_focus_reaches_every_request_exactly_once()
             "{sent}"
         );
     }
+}
+
+// ---- subagent_handback hooks ----
+
+fn mock_usage() -> Usage {
+    let mut usage = Usage::new();
+    usage.input_tokens = Some(100);
+    usage.output_tokens = Some(50);
+    usage
+}
+
+fn text_turn(words: &str) -> Vec<MockStreamEvent> {
+    vec![
+        MockStreamEvent::Text(words.to_string()),
+        MockStreamEvent::FinalResponse(mock_final(mock_usage())),
+    ]
+}
+
+fn spawn_call() -> Vec<MockStreamEvent> {
+    vec![
+        MockStreamEvent::ToolCall {
+            id: "call-agent".into(),
+            name: "agent".into(),
+            arguments: json!({"agent_type": "worker", "prompt": "dig into it"}),
+            call_id: None,
+        },
+        MockStreamEvent::FinalResponse(mock_final(mock_usage())),
+    ]
+}
+
+fn handback_turn(closing: Option<&str>, report: &str) -> Vec<MockStreamEvent> {
+    let mut turn = Vec::new();
+    if let Some(closing) = closing {
+        turn.push(MockStreamEvent::Text(closing.to_string()));
+    }
+    turn.push(MockStreamEvent::ToolCall {
+        id: "call-handback".into(),
+        name: "subagent_handback".into(),
+        arguments: json!({"message": report}),
+        call_id: None,
+    });
+    turn.push(MockStreamEvent::FinalResponse(mock_final(mock_usage())));
+    turn
+}
+
+async fn run_root_turn(built: &common::runtime::Built, prompt: &str) {
+    built.runtime.begin_turn(prompt, false);
+    let outcome = fontaine_sdk::core::turn::run_turn(
+        fontaine_sdk::core::turn::TurnParams {
+            served: Default::default(),
+            can_fall_through: false,
+            agent: &built.runtime.agent,
+            state: &built.runtime.state,
+            prompt: prompt.to_string(),
+            attachments: Vec::new(),
+            modalities: rig_core::catalog::Modalities::default(),
+            max_turns: Some(5),
+            cost: CostBasis::Billed,
+            model: "scripted".to_string(),
+            provider: "mock".to_string(),
+            native_search: false,
+            deferral: None,
+            generation_options: None,
+            max_tokens: None,
+        },
+        &mut |_| fontaine_sdk::core::turn::Flow::Continue,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        fontaine_sdk::core::turn::TurnOutcome::Answer(_)
+    ));
+}
+
+async fn until_child_ended(built: &common::runtime::Built) {
+    let tree = built.runtime.state.agents();
+    for _ in 0..500 {
+        if !tree.is_running("agent-1") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("agent-1 never ended");
+}
+
+fn handback_world(extra_hooks: &str) -> common::World {
+    let w = common::World::new();
+    w.user_file(&format!(
+        "[permissions]\nallow = [\"agent\"]\n{extra_hooks}"
+    ));
+    w
+}
+
+#[tokio::test]
+async fn a_handback_call_reaches_pre_tool_use_and_subagent_stop_gets_the_closing_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool_log = path_arg(&dir, "tool.jsonl");
+    let stop_log = path_arg(&dir, "stop.jsonl");
+    let w = handback_world(&format!(
+        "{}{}",
+        hook_toml(
+            "pre_tool_use",
+            "matcher = \"subagent_handback\"\ntimeout_secs = 10\n",
+            &["--append", &tool_log],
+        ),
+        hook_toml(
+            "subagent_stop",
+            "timeout_secs = 10\n",
+            &["--append", &stop_log],
+        ),
+    ));
+    let (built, _child) = common::runtime::build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![handback_turn(Some("closing line"), "the full report")],
+    );
+    run_root_turn(&built, "start it").await;
+    until_child_ended(&built).await;
+
+    let tool_events = recorded(&tool_log);
+    let call = tool_events
+        .iter()
+        .find(|event| event["hook_event_name"] == "PreToolUse")
+        .expect("the pre_tool_use hook saw the call");
+    assert_eq!(call["tool_name"], "subagent_handback");
+    assert_eq!(call["tool_input"]["message"], "the full report");
+    assert_eq!(call["tool_use_id"], "call-handback");
+
+    let stop_events = recorded(&stop_log);
+    let stop = stop_events
+        .iter()
+        .find(|event| event["hook_event_name"] == "SubagentStop")
+        .expect("the subagent_stop hook fired");
+    assert_eq!(stop["last_assistant_message"], "closing line");
+}
+
+#[tokio::test]
+async fn a_hook_block_denies_the_handback_and_the_child_ends_with_its_plain_text() {
+    let w = handback_world(&hook_toml(
+        "pre_tool_use",
+        "matcher = \"subagent_handback\"\ntimeout_secs = 10\n",
+        &["--exit", "2", "--stderr", "no handback today"],
+    ));
+    let (built, child) = common::runtime::build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![
+            handback_turn(Some("closing line"), "the full report"),
+            text_turn("plain report"),
+        ],
+    );
+    run_root_turn(&built, "start it").await;
+    until_child_ended(&built).await;
+
+    let notes = built.runtime.state.agents().take_notifications(ROOT_AGENT);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].text.contains("plain report"), "{notes:?}");
+    assert!(!notes[0].text.contains("the full report"), "{notes:?}");
+    // The refused call left the run going for its next model call.
+    assert_eq!(child.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn subagent_stop_gets_the_report_text_when_a_handback_run_spoke_no_closing_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop_log = path_arg(&dir, "stop.jsonl");
+    let w = handback_world(&hook_toml(
+        "subagent_stop",
+        "timeout_secs = 10\n",
+        &["--append", &stop_log],
+    ));
+    let (built, _child) = common::runtime::build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![handback_turn(None, "the full report")],
+    );
+    run_root_turn(&built, "start it").await;
+    until_child_ended(&built).await;
+    let stop_events = recorded(&stop_log);
+    let stop = stop_events
+        .iter()
+        .find(|event| event["hook_event_name"] == "SubagentStop")
+        .expect("the subagent_stop hook fired");
+    assert_eq!(stop["last_assistant_message"], "the full report");
 }

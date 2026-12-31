@@ -28,6 +28,8 @@ All notable changes are recorded here. The format follows
 
 #### Core
 
+- **Breaking:** `agents::runner::ChildReport` gains a public `closing: Option<String>` field, the
+  child's last assistant text when it differs from the delivered report (#1130).
 - **Breaking:** `core::gate::SessionState` holds its harness notes in a public `hook_context:
   HookContextQueue` field (#936). `queue_hook_context`, `set_prompt_context`,
   `clear_prompt_context`, `take_hook_context` and `clear_hook_context` move to

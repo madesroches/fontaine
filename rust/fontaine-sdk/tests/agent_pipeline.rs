@@ -363,6 +363,7 @@ async fn a_resumed_child_is_still_held_to_its_parents_posture() {
         fontaine_sdk::agents::runner::ChildReport {
             status: fontaine_sdk::agents::runner::ChildStatus::Done,
             text: "done".into(),
+            closing: None,
             reason: None,
         },
     );
@@ -811,6 +812,110 @@ async fn a_spawn_from_a_child_with_no_tools_can_change_nothing() {
     ));
     assert_eq!(rig.audit().last().unwrap().tier, Tier::ReadOnlyFastPath);
     assert_eq!(fake.calls(), 0);
+}
+
+#[tokio::test]
+async fn the_handback_tool_is_a_child_only_coordination_tool_in_auto() {
+    use common::runtime::build_keyed;
+    use fontaine_sdk::core::turn::{Flow, TurnOutcome, TurnParams, run_turn};
+    use rig_core::completion::Usage;
+    use rig_core::test_utils::{MockStreamEvent, mock_final};
+
+    fn usage() -> Usage {
+        let mut usage = Usage::new();
+        usage.input_tokens = Some(10);
+        usage.output_tokens = Some(5);
+        usage
+    }
+
+    let w = common::World::new();
+    w.user_file("[permissions]\nallow = [\"agent\"]\n");
+    let root = vec![
+        vec![
+            MockStreamEvent::ToolCall {
+                id: "call-agent".into(),
+                name: "agent".into(),
+                arguments: json!({"agent_type": "worker", "prompt": "dig into it"}),
+                call_id: None,
+            },
+            MockStreamEvent::FinalResponse(mock_final(usage())),
+        ],
+        vec![
+            MockStreamEvent::Text("root done".into()),
+            MockStreamEvent::FinalResponse(mock_final(usage())),
+        ],
+    ];
+    let child_turns = vec![vec![
+        MockStreamEvent::Text("closing line".into()),
+        MockStreamEvent::ToolCall {
+            id: "call-handback".into(),
+            name: "subagent_handback".into(),
+            arguments: json!({"message": "the full report"}),
+            call_id: None,
+        },
+        MockStreamEvent::FinalResponse(mock_final(usage())),
+    ]];
+    let (built, child) = build_keyed(&w, Auto, "dig into it", root, child_turns);
+    built.runtime.begin_turn("start it", false);
+    let outcome = run_turn(
+        TurnParams {
+            served: Default::default(),
+            can_fall_through: false,
+            agent: &built.runtime.agent,
+            state: &built.runtime.state,
+            prompt: "start it".to_string(),
+            attachments: Vec::new(),
+            modalities: rig_core::catalog::Modalities::default(),
+            max_turns: Some(5),
+            cost: CostBasis::Billed,
+            model: "scripted".to_string(),
+            provider: "mock".to_string(),
+            native_search: false,
+            deferral: None,
+            generation_options: None,
+            max_tokens: None,
+        },
+        &mut |_| Flow::Continue,
+    )
+    .await;
+    assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
+    let tree = built.runtime.state.agents();
+    for _ in 0..500 {
+        if !tree.is_running("agent-1") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let tools = |request: &rig_core::completion::CompletionRequest| -> Vec<String> {
+        request
+            .tools
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect()
+    };
+    let root_tools = tools(&built.main.requests()[0]);
+    assert!(
+        root_tools.iter().any(|tool| tool == "agent"),
+        "{root_tools:?}"
+    );
+    assert!(
+        !root_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{root_tools:?}"
+    );
+    let child_tools = tools(&child.requests()[0]);
+    assert!(
+        child_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{child_tools:?}"
+    );
+    let audit = built.runtime.session.audit.read().unwrap();
+    let record = audit
+        .iter()
+        .rev()
+        .find(|record| record.tool == "subagent_handback")
+        .expect("the handback call is audited");
+    assert_eq!(record.tier, Tier::Coordination);
+    assert_eq!(record.agent_id, "agent-1");
 }
 
 mod persistence {

@@ -604,7 +604,8 @@ async fn a_post_hook_event_carries_the_call_id_only_while_a_call_is_current() {
     );
     let sent =
         || -> Value { serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap() };
-    rig.state.set_current_call(ROOT_AGENT, "call-1".to_string());
+    rig.state
+        .set_current_call(ROOT_AGENT, "call-1".to_string(), true);
     through(&pipeline, "read", Ok(ToolOutput::text("body"))).await;
     assert_eq!(sent()["tool_use_id"], "call-1");
     rig.state.clear_current_call(ROOT_AGENT);

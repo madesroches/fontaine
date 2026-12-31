@@ -376,6 +376,8 @@ pub struct SessionState {
     /// How many tool calls each agent has made, which resets a hook's continuation streak: an
     /// agent that keeps working between stops is not looping.
     tool_calls: Mutex<HashMap<String, u64>>,
+    /// The report each agent handed back in the run now underway, until the run ends.
+    handbacks: Mutex<HashMap<String, String>>,
     pub hook_context: HookContextQueue,
     decisions: UnboundedSender<DecisionRecord>,
     previews: UnboundedSender<(String, DiffPreview)>,
@@ -430,6 +432,7 @@ impl SessionState {
             child_restrictions: Mutex::default(),
             current_calls: Mutex::new(HashMap::new()),
             tool_calls: Mutex::new(HashMap::new()),
+            handbacks: Mutex::new(HashMap::new()),
             hook_context: HookContextQueue::default(),
             decisions,
             previews,
@@ -1235,12 +1238,30 @@ impl SessionState {
     }
 
     /// Notes which model tool call `agent` is executing, for the audit record. Tool calls run
-    /// one at a time, so one slot per agent is enough.
-    pub fn set_current_call(&self, agent: &str, call_id: String) {
+    /// one at a time, so one slot per agent is enough. `counts` is false for a call that is not
+    /// counted as a tool use.
+    pub fn set_current_call(&self, agent: &str, call_id: String, counts: bool) {
         lock(&self.current_calls, "current calls").insert(agent.to_string(), call_id);
-        *lock(&self.tool_calls, "tool call counts")
-            .entry(agent.to_string())
-            .or_default() += 1;
+        if counts {
+            *lock(&self.tool_calls, "tool call counts")
+                .entry(agent.to_string())
+                .or_default() += 1;
+        }
+    }
+
+    /// Records the report `agent` handed back in this run.
+    pub fn set_handback(&self, agent: &str, text: String) {
+        lock(&self.handbacks, "handbacks").insert(agent.to_string(), text);
+    }
+
+    /// The report `agent` handed back this run, if it made one yet.
+    pub fn handback_of(&self, agent: &str) -> Option<String> {
+        lock(&self.handbacks, "handbacks").get(agent).cloned()
+    }
+
+    /// Takes the report `agent` handed back this run, clearing its slot.
+    pub fn take_handback(&self, agent: &str) -> Option<String> {
+        lock(&self.handbacks, "handbacks").remove(agent)
     }
 
     /// The number of tool calls `agent` has started.

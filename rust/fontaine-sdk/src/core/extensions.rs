@@ -956,6 +956,18 @@ mod tests {
     }
 
     #[test]
+    fn the_subagent_handback_alias_maps_to_the_snake_case_tool() {
+        assert_eq!(
+            map_tool_entry("SubagentHandback").unwrap(),
+            "subagent_handback"
+        );
+        assert_eq!(
+            map_tool_entry("subagent_handback").unwrap(),
+            "subagent_handback"
+        );
+    }
+
+    #[test]
     fn a_rejected_glob_keeps_its_detail_at_the_string_boundary() {
         let message = map_tool_entry("Read({a)").unwrap_err();
         assert!(message.contains("invalid path pattern"), "{message}");

@@ -245,6 +245,7 @@ async fn a_subagent_report_is_never_between_the_running_count_and_the_inbox() {
         ChildReport {
             status: ChildStatus::Done,
             text: "done".into(),
+            closing: None,
             reason: None,
         },
     );
