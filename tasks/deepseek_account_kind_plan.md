@@ -114,6 +114,24 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   modules) and are not public SDK surface, so the clock-pinned wiremock cases live in a
   `#[cfg(test)] mod tests` inside `deepseek.rs` and build them directly; `tests/deepseek.rs` is
   limited to registry-reachable, tier-independent assertions.
+
+  The tier rule lives once, in `deepseek.rs`: `pub(crate) fn is_peak(at: SystemTime) -> bool` is
+  the UTC weekday/time-of-day test above, and `pub(crate) fn doubled(pricing: Pricing) -> Pricing`
+  rebuilds all four lines at twice their rate. The wire wrapper picks its fact set with `is_peak`,
+  and the telemetry rule below reads the same two functions, so the ledger and the exported cost
+  cannot drift apart.
+
+  **Telemetry follows the same tier.** `providers::billed_price(provider: &str, model: &str, at:
+  SystemTime) -> Option<Pricing>` sits next to `listed_price` in `core/providers/mod.rs`:
+  `listed_price(provider, model)`, doubled through `deepseek::doubled` when `provider` is
+  `deepseek` and `deepseek::is_peak(at)`, and returned unchanged for every other provider (the
+  factor is 2 during peak for `deepseek`, 1 otherwise). `listed_price` stays a pure catalog lookup.
+  `cost_usd` in `rust/fontaine/src/telemetry/span_bridge.rs` calls `billed_price(provider, model,
+  SystemTime::now())` instead of `listed_price(provider, model)`, so the `fontaine.cost.usage`
+  figure and the `api_request` event's `cost_usd` land in the tier the wall clock is in at export
+  rather than always the off-peak rate. A call exported across a tier boundary is priced at its
+  export instant, not its request instant; the ledger is unaffected, because it is priced per
+  request from the wire's own facts.
 - `thinking_off(_model)` returns `Some(json!({"thinking": {"type": "disabled"}}))`, like
   `opencode-go`'s Chat wire. It rides only the five `handle.thinking_off` call sites —
   `core/agent/setup.rs:89` (guardian), `core/scanner_stage.rs:70` (the `llm` scanner),
@@ -145,13 +163,21 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 ## Implementation Steps
 
 1. Add `rust/fontaine-sdk/src/core/providers/deepseek.rs` with the `Provider` and `AccountClient`
-   impls above, the peak/off-peak pricing wire wrapper (private, like its sibling modules), plus a
+   impls above, the peak/off-peak pricing wire wrapper (private, like its sibling modules), the
+   crate-visible `is_peak` and `doubled` tier helpers the telemetry path also reads, plus a
    `#[cfg(test)] mod tests` with unit tests for the `thinking_off` value and the tier boundaries
    and wiremock cases that build the private wrapper/`Connected` directly and pin the instant with
    `crate::core::schedule::ManualClock` to assert the off-peak cost and the exact peak doubling.
 2. Declare `pub mod deepseek;` and register `&deepseek::DeepSeek` in
    `rust/fontaine-sdk/src/core/providers/mod.rs`.
-3. Extend the kind tables in `rust/fontaine-sdk/tests/providers.rs`:
+3. Add `pub fn billed_price(provider: &str, model: &str, at: SystemTime) -> Option<Pricing>` next
+   to `listed_price` in `rust/fontaine-sdk/src/core/providers/mod.rs` — `listed_price` doubled
+   through `deepseek::doubled` when `provider` is `deepseek` and `deepseek::is_peak(at)`, the
+   listed price otherwise — with the unit test below pinning it at a peak and an off-peak instant.
+   Switch `cost_usd` in `rust/fontaine/src/telemetry/span_bridge.rs` from
+   `listed_price(provider, model)` to `billed_price(provider, model, SystemTime::now())` and add
+   the export-side test below.
+4. Extend the kind tables in `rust/fontaine-sdk/tests/providers.rs`:
    - `every_kind_but_the_arbitrary_gateway_names_a_catalog_vendor`: `"deepseek" => Some("deepseek")`.
    - Add `"deepseek"` to the refused-key kind lists in
      `wires_belong_to_the_multi_wire_kinds_only`, `model_facts_belong_to_anthropic_and_databricks_and_must_resolve`,
@@ -159,15 +185,16 @@ unknown-kind error and the settings schema all read the registry and the `Provid
      `model_options_belong_to_ollama_only`, `auth_belongs_to_anthropic_only`,
      `quota_belongs_to_openai_compatible_only`; add `("deepseek", false)` to
      `prompt_caching_defaults_per_kind`; add a `thinking_off` refusal check for `deepseek`.
-4. Add `rust/fontaine-sdk/tests/deepseek.rs` (wiremock) pinning the registry-reachable,
+5. Add `rust/fontaine-sdk/tests/deepseek.rs` (wiremock) pinning the registry-reachable,
    tier-independent behaviour described under Testing Strategy, including the `openai-compatible`
    account at the same endpoint staying unpriced.
-5. Documentation and changelog as listed under Documentation.
+6. Documentation and changelog as listed under Documentation.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/providers/deepseek.rs` (new)
-- `rust/fontaine-sdk/src/core/providers/mod.rs`
+- `rust/fontaine-sdk/src/core/providers/mod.rs` (`billed_price`, next to `listed_price`)
+- `rust/fontaine/src/telemetry/span_bridge.rs` (`cost_usd` reads `billed_price`)
 - `rust/fontaine-sdk/tests/deepseek.rs` (new)
 - `rust/fontaine-sdk/tests/providers.rs`
 - `docs/providers.md`, `docs/configuration.md`, `docs/guardian.md`, `docs/telemetry.md`,
@@ -217,7 +244,9 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 - `docs/telemetry.md`: in the `fontaine.cost.usage` paragraph, name a `deepseek` account as priced
   from its vendor's catalog entry alongside the `openrouter` sentence, and leave every existing
   unpriced list unchanged; say there that the kind prices DeepSeek's documented peak/off-peak
-  tiers (peak is twice the catalog's off-peak rates) and that Chinese public holidays are not
+  tiers (peak is twice the catalog's off-peak rates), that the exported `cost_usd` — the
+  `fontaine.cost.usage` figure and the `api_request` event's `cost_usd`, both computed at export
+  from the catalog — follows the same peak/off-peak tier, and that Chinese public holidays are not
   accounted for.
 - `docs/tui.md`: add `deepseek` to the kinds the add-account flow asks for an optional base URL.
 - `CHANGELOG.md`: entry under `[Unreleased]` → `Added`.
@@ -258,6 +287,18 @@ Unit and integration tests only; no live DeepSeek key is needed for CI.
     `{"thinking": {"type": "disabled"}}`; adjudicating through the guardian on that handle sends
     `thinking` and a named `submit` `tool_choice` in the same body (rig's DeepSeek rewrite keeps
     the forced choice only when thinking is disabled).
+- Telemetry cost path:
+  - Unit test in `core/providers/mod.rs` pinning `billed_price("deepseek", "deepseek-flash", at)`
+    at a peak instant and an off-peak instant: the off-peak instant returns the catalog's
+    `listed_price` entry, the peak instant returns exactly twice it on every line, another
+    provider's `billed_price` equals its `listed_price` at both instants, and an id the catalog
+    does not list is `None` at both.
+  - Unit test in `rust/fontaine/src/telemetry/span_bridge.rs` for `cost_usd`: on
+    `deepseek/deepseek-flash` it returns one of the two totals the shared rule can give for the
+    current instant — the off-peak total or twice it, never anything else — and on a
+    non-`deepseek` model it equals the figure `listed_price` gives, unchanged. (`cost_usd` reads
+    `SystemTime::now()` itself, so it cannot be pinned to an instant; the pinned peak and off-peak
+    figures are the `billed_price` test's.)
 - `rust/fontaine-sdk/tests/providers.rs`: the per-kind config-shape tables above — `deepseek`
   parses with and without `base_url`, accepts no kind-specific keys (`wires`, `model_facts`,
   `prompt_caching`, `cache_ttl`, `context_editing`, `context_tokens`, `think`, `thinking_off`,
@@ -282,13 +323,11 @@ no unit test can stand in for, and a wrong price would otherwise be silent.
 - AFK: 2026-12-31 — Chinese public holidays are not accounted for in DeepSeek's peak/off-peak
   pricing: a weekday holiday inside a peak window is priced at the peak rate. DeepSeek publishes
   no holiday feed and the API reports no tier.
-
-## Open Questions
-
-- (requires user judgment) The telemetry cost path recomputes every exported cost from the
-  built-in catalog by `(provider, model)` and cannot see the peak/off-peak tier, so OTel reports
-  half the real cost during peak hours while the ledger reports the full figure. Whether this
-  plan should also fix that path — either share the peak/off-peak rule with
-  `providers::listed_price` so `span_bridge::cost_usd` evaluates the tier for the `deepseek`
-  vendor at export time, or carry the billed cost (or the tier) on the span for `cost_usd` to
-  prefer over its catalog lookup — and say so in the `docs/telemetry.md` bullet.
+- AFK: 2026-12-31 — The telemetry cost path shares the peak/off-peak rule instead of carrying a
+  billed cost or tier on the span: `providers::billed_price(provider, model, at)` doubles the
+  listed price for `deepseek` inside a peak window through the same `is_peak` helper the pricing
+  wire uses (unchanged for every other provider), `listed_price` stays a pure catalog lookup, and
+  `span_bridge::cost_usd` calls `billed_price` with `SystemTime::now()`. No span schema or
+  exporter changes, and the exported figure never reports the off-peak rate during peak hours; a
+  call exported across a tier boundary is priced at its export instant, which the ledger's
+  per-request price is not.
