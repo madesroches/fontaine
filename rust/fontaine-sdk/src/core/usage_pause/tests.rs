@@ -305,6 +305,97 @@ async fn the_end_is_announced_before_any_reader_can_observe_it() {
     assert!(pause.failure().is_some());
 }
 
+/// Registers an observer that parks an end inside its announce: the receiver fires once the
+/// announce has begun, and the sender releases it. The test needs a second worker thread, since
+/// the observer blocks the one that ends the pause.
+fn park_the_end(
+    pause: &UsagePause,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+    let signal_tx = Arc::new(Mutex::new(Some(signal_tx)));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    pause.observe(Arc::new(move |event| {
+        if !matches!(event, PauseEvent::Resumed { .. }) {
+            return;
+        }
+        if let Some(tx) = signal_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let _ = release_rx.lock().unwrap().recv();
+    }));
+    (signal_rx, release_tx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_probe_is_opened_while_the_end_is_being_announced() {
+    let pause = UsagePause::new();
+    let (signal_rx, release_tx) = park_the_end(&pause);
+    pause.engage(info(None));
+    let epoch = pause.shared.tx.borrow().epoch;
+    let end = tokio::spawn({
+        let pause = pause.clone();
+        async move { pause.cancel() }
+    });
+    signal_rx.await.expect("the observer is announcing the end");
+    assert!(
+        pause.shared.tx.borrow().ending,
+        "the pause is in the announce window"
+    );
+    let held = pause.info().expect("the pause is still in force");
+    check_source(&pause.shared, epoch, &held).await;
+    {
+        let s = pause.shared.tx.borrow();
+        assert_eq!(
+            s.probe,
+            Probe::Idle,
+            "no probe is opened while the end is announced"
+        );
+    }
+    release_tx.send(()).expect("the observer is released");
+    end.await.unwrap();
+    assert!(!pause.is_paused());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_window_does_not_touch_the_pause_while_the_end_is_being_announced() {
+    let spent = SystemTime::now() + Duration::from_secs(3600);
+    let source: Arc<dyn QuotaSource> = Arc::new(Fixed(window(1.0, Some(spent))));
+    let pause = UsagePause::new();
+    let (signal_rx, release_tx) = park_the_end(&pause);
+    pause.engage(info(Some(Duration::from_secs(600))).with_source(Some(source)));
+    let epoch = pause.shared.tx.borrow().epoch;
+    let end = tokio::spawn({
+        let pause = pause.clone();
+        async move { pause.cancel() }
+    });
+    signal_rx.await.expect("the observer is announcing the end");
+    assert!(
+        pause.shared.tx.borrow().ending,
+        "the pause is in the announce window"
+    );
+    let held = pause.info().expect("the pause is still in force");
+    check_source(&pause.shared, epoch, &held).await;
+    {
+        let s = pause.shared.tx.borrow();
+        assert_eq!(
+            s.attempts, 0,
+            "no attempt is counted while the end is announced"
+        );
+        assert_eq!(
+            s.active.as_ref().and_then(|info| info.reset_at),
+            held.reset_at,
+            "the reset time is not written while the end is announced"
+        );
+    }
+    release_tx.send(()).expect("the observer is released");
+    end.await.unwrap();
+    assert!(!pause.is_paused());
+}
+
 #[tokio::test(start_paused = true)]
 async fn observers_hear_both_ends() {
     let pause = UsagePause::new();
