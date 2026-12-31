@@ -257,6 +257,11 @@ the subagent completion telemetry carries none, so this is the whole of the excl
   per run, reset by a resume.
 - Settled: final assistant text remains a valid report everywhere; the handback is additional.
 - Settled: the handback call does not count toward `tool_calls_of`.
+- AFK: a handback run is not persisted — the child's log keeps only its settled runs, so a child
+  resumed after handing back starts from the run before the handback (rig saves a conversation
+  only when a run finishes, a stopped run's stream is dropped before that, and `RecoveryHook`
+  appends only on `SettledOutcome::Error`); persisting a stopped run would be new persistence
+  machinery outside this issue, and a test pins the resumed child's context.
 
 ## Implementation Steps
 
@@ -288,6 +293,8 @@ the subagent completion telemetry carries none, so this is the whole of the excl
      documents `text` as "What the child said last", and the `set_current_call` test call sites
      (`tests/lifecycle_hooks.rs`, `tests/afk.rs`, `tests/user_hooks.rs`, `tests/extensions.rs`,
      `tests/core_common/pipeline.rs`) if the parameter form is chosen.
+   - No persistence change: the stopped run is not appended to the child's log, and the report is
+     taken from the handback alone (see `## Decisions`).
 5. **Tests, docs, parity row and the master-plan Decisions line** (below).
 
 ## Files to Modify
@@ -349,8 +356,9 @@ the subagent completion telemetry carries none, so this is the whole of the excl
   `### Agents`, the name deviation (`subagent_handback` with `SubagentHandback` as its Claude Code
   alias), the grant (auto rung only, not forks, overriding a type's `tools`/`disallowedTools`),
   that a handback report is screened where the parent reads it rather than reviewed by the
-  guardian before delivery, and that the call does not count toward `tool_calls_of`; and at the
-  end of `### Permissions`, the `coordination` tier for `subagent_handback` with its row
+  guardian before delivery, that the call does not count toward `tool_calls_of`, and that a
+  handback run is not persisted so a resumed child's context ends at its previous settled run;
+  and at the end of `### Permissions`, the `coordination` tier for `subagent_handback` with its row
   (`Arbitrary` / `Destructive::Always` / `Specifier::None`) and no new tier or fast path.
 
 ## Testing Strategy
@@ -381,7 +389,9 @@ Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoint
   calls `subagent_handback` after a text line; the parent is notified with the handback message as
   the report and **not** the closing text; the child's run ends at the call (the scripted model
   receives no further request); a child spawned in a `manual` session never has the tool and
-  reports by its final text.
+  reports by its final text; a child resumed after handing back sees only its previous settled
+  run — the resumed run's model request carries that conversation and the new prompt, with none
+  of the handback run's messages.
 - `rust/fontaine-sdk/tests/agent_pipeline.rs`: the `agent` tool call's child toolset in `auto`
   includes `subagent_handback` and the root's does not; the audit log records the call at the
   `coordination` tier (`rust/fontaine/tests/headless_smoke.rs`
@@ -402,14 +412,3 @@ Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoint
 
 No manual verification is needed: every behavior above is reachable from constructed inputs or
 the existing scripted-endpoint headless harness.
-
-## Open Questions
-
-- A handback run's conversation is never persisted, so a child resumed after handing back loses the
-  run that produced its report. Whether to apply the proposed fix: persist a stopped child's run
-  (append/fold its committed messages into the child's log before the report is taken), or record
-  in `## Decisions` that a handback run is not persisted so a resumed child's context ends at its
-  previous settled run — and add a test pinning whichever is chosen. The code cannot settle it
-  because the handback ends the run as `TurnOutcome::Stopped` (rig saves a conversation only at
-  `AgentRunStep::Done`, a dropped stream saves nothing, and `RecoveryHook` appends only on
-  `SettledOutcome::Error`), so persistence across a resume is a behavior choice, not a bug fix.
