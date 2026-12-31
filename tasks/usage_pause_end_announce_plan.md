@@ -68,16 +68,25 @@ struct State {
 
 1. **Claim** (under the watch lock): bail when `epoch` names another generation, when nothing is
    paused, or when `s.ending` is already set; otherwise set `s.ending = true`, set
-   `s.probe = Probe::Idle` (nothing may take the probe of a pause that is ending) and take a copy
-   of `active`. `active` stays `Some`: `info()`, `is_paused()` and `total_paused()` still report
-   the pause, and every reader that gates on `active.is_none()` keeps waiting. Returning `false`
-   from the closure keeps this invisible to `changed()` waiters.
+   `s.probe = Probe::Idle` (nothing may take the probe of a pause that is ending), take a copy of
+   `active` and sample `waited` from its `since` for the event. `active` stays `Some`: `info()`,
+   `is_paused()` and `total_paused()` still report the pause, and every reader that gates on
+   `active.is_none()` keeps waiting. Returning `false` from the closure keeps this invisible to
+   `changed()` waiters. `ending` is what closes the probe for the whole window: the three state
+   writes that would otherwise act on a pause whose end is being announced — `check_source`'s
+   probe-opening guard and its spent-window branch, and `drive`'s `reset_at` write — each also
+   require `!s.ending`. Without that, `check_source` (which gates on `epoch`, `active.is_some()`
+   and `Probe::Idle`, all true in the window, after awaiting `fetch()` for up to `FETCH_TIMEOUT`)
+   reopens the probe and a `pause_for_usage` caller is let through to the spent account ahead of
+   the announce.
 2. **Announce** `PauseEvent::Resumed { end, info, waited }` outside the watch lock, as `end` does
    today (`announce` runs the ledger write and the surface's stream send).
 3. **Commit** (under the watch lock, notifying waiters): move the end into the state exactly as
-   the current closure does — clear `active`, add `waited` to `closed`, set `last_end`,
-   `last_info`, `terminal` for a failure and `recent`, clear `ending` — and return `true`. Waiters
-   in `admit_with` wake here, after the announce.
+   the current closure does — measure `waited` afresh from `info.since.elapsed()` here, not the
+   value sampled at claim, add it to `closed` and then clear `active` (so `total_paused()`, which
+   adds `active.since.elapsed()`, does not jump backwards by the length of the announce), set
+   `last_end`, `last_info`, `terminal` for a failure and `recent`, clear `ending` — and return
+   `true`. Waiters in `admit_with` wake here, after the announce.
 
 `engage` needs no change: during the claim-to-commit window `active` is `Some` and `probe` is
 `Idle`, so its `Some(active)` branch declines to touch the pause and returns `false`.
@@ -89,20 +98,30 @@ wins the claim and only the winner announces.
 
 1. `rust/fontaine-sdk/src/core/usage_pause.rs`:
    - add `ending: bool` to `State` (line 136), initialized `false` in `UsagePause::new` (line 268),
-   - rewrite `Shared::end` (line 170) as claim → announce → commit, and state the invariant in its
-     doc comment: no reader sees the pause ended before the observers have heard of it.
+   - rewrite `Shared::end` (line 170) as claim → announce → commit, sampling the announced
+     `waited` at claim and the `closed` increment at commit, and state the invariant in its doc
+     comment: no reader sees the pause ended before the observers have heard of it,
+   - add `!s.ending` to the three guards that would act on a pause that is ending:
+     `check_source`'s probe-opening guard (line 773) and its spent-window branch (line 759), and
+     `drive`'s `reset_at` write (line 675).
 2. `rust/fontaine-sdk/src/core/usage_pause/tests.rs`: add the unit test below.
 3. `rust/fontaine/tests/embed.rs`: add the ordering assertion below to
    `a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`.
 4. `docs/headless.md` (`#usage-windows`, around line 239): say that a `usage_resumed` that ends
    the run is streamed before the `result` that reports it.
+5. `docs/embedding.md` (`Turns and events`, line 151) and `Session::send`'s rustdoc
+   (`rust/fontaine-sdk/src/session.rs:753-756`): say that a `usage_resumed` ending the turn's own
+   wait arrives on that turn before its `result`, while events emitted between turns still arrive
+   on the next turn.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/usage_pause.rs`
 - `rust/fontaine-sdk/src/core/usage_pause/tests.rs`
+- `rust/fontaine-sdk/src/session.rs`
 - `rust/fontaine/tests/embed.rs`
 - `docs/headless.md`
+- `docs/embedding.md`
 
 ## Trade-offs
 
@@ -110,17 +129,17 @@ wins the claim and only the winner announces.
   closure runs under the watch's write lock, so observers (the ledger write and audit entry among
   them) would run there and any observer that reads the pause would deadlock. The claim marker
   keeps the announce outside the lock and still makes the end invisible until then.
-- **Fix the pause vs. harden the test:** the order is wrong for every surface — `fontaine -p` can
-  print `usage_resumed` after its final `result` — and `usage_pause.rs` already documents the
-  ordering it fails to keep. A test that tolerated an event between turns would hide the bug.
 - **A `usage_resumed` between turns is still possible in general:** a pause can end while no turn
-  runs (a human's resume, a probe between turns), and `Session::send`'s documented "events between
-  turns arrive on the next turn" stays true. What this fixes is the event the run's own turn was
-  waiting for.
+  runs (a human's resume, a probe between turns), and it still arrives on the next turn. What
+  changes is the event the run's own turn was waiting for: it arrives on that turn, before its
+  `result`, and `docs/embedding.md` and `Session::send`'s rustdoc are tightened to say so.
 
 ## Documentation
 
 - `docs/headless.md` `#usage-windows`: one sentence on the `usage_resumed` / `result` order.
+- `docs/embedding.md` (`Turns and events`) and `Session::send`'s rustdoc: a `usage_resumed`
+  ending the turn's own wait arrives on that turn before its `result`; events emitted between
+  turns still arrive on the next turn.
 
 ## Testing Strategy
 
