@@ -11,8 +11,8 @@ secret ever lives in a settings file or an environment variable: they live in th
 owner-only, locked `<data dir>/credentials.toml`, written by `fontaine email login gmail` (loopback
 OAuth + PKCE) or `fontaine email password` (hidden prompt), and refreshed by the existing
 `TokenSource`. The tool is `Arbitrary` / `Destructive::Always`, so in `auto`/`afk` every call is
-guardian-judged, in `manual`/`acceptEdits` it prompts, a headless run that cannot ask denies it,
-no fast-path tier applies, and subagents never get it. Claude Code has no built-in email tool
+guardian-judged, in `manual`/`acceptEdits` it prompts, `dontAsk` and a headless run that cannot
+ask deny it, no fast-path tier applies, and subagents never get it. Claude Code has no built-in email tool
 (its path is MCP), so the tool is recorded as a dated deviation in the master plan's Decisions.
 
 ## Current State
@@ -57,8 +57,8 @@ no fast-path tier applies, and subagents never get it. Claude Code has no built-
   `tokio-rustls` and `rcgen` are workspace dependencies; `rustls`/`tokio-rustls` are currently dev
   dependencies of `fontaine-sdk` only.
 - **Gating.** Gating falls out of the descriptor row: `Arbitrary` + `Destructive::Always` means the
-  guardian in `auto`/`afk`, a prompt in `manual`/`acceptEdits`, a deny when headless cannot ask,
-  low guardian confidence → Deny, and no fast-path tier. Whole-tool allow rules (`allow =
+  guardian in `auto`/`afk`, a prompt in `manual`/`acceptEdits`, a deny in `dontAsk` and when a
+  headless run cannot ask, low guardian confidence → Deny, and no fast-path tier. Whole-tool allow rules (`allow =
   ["send_email"]`) are the escape hatch. `agents/registry.rs` `ROOT_ONLY` strips root-only tools
   from every child toolset.
 - **Guardian.** `guardian/rules.rs` carries the shipped `DEFAULT_HARD_DENY` / `DEFAULT_SOFT_DENY` /
@@ -211,10 +211,12 @@ client_secret = "..."
   `Account`, `store_email_oauth_locked` for `Email` — while it holds `credentials.lock`.
   `TokenSource::invalidate()` sets a forced-refresh flag on the source (cleared once the
   refreshed pair is stored, never cleared by `shared()`/`offer()`) rather than clearing the cached
-  `expires_at`: while it is set `fresh()`, `serve_during_backoff()`, the disk-is-newer pick and
-  the `RefreshError::Failed` still-valid branch all fall through to the refresh, because the
-  on-disk and in-memory copies are still inside the wall-clock freshness window and would
-  otherwise be served unchanged. The Gmail provider calls it on a `401` and retries once.
+  `expires_at`: while it is set `fresh()`, `serve_during_backoff()`, the post-load freshness
+  recheck in `refresh_serialized` (`if current.expires_at > now_unix() +
+  REFRESH_MARGIN_SECS` in `core/providers/token_source.rs`) and the `RefreshError::Failed`
+  still-valid branch all fall through to the refresh, so even a freshly loaded newer on-disk pair
+  does not short-circuit it: the on-disk and in-memory copies are still inside the wall-clock
+  freshness window and would otherwise be served unchanged. The Gmail provider calls it on a `401` and retries once.
   `forget_email(data_dir)` mirrors `forget`.
   `TokenError`'s messages keep naming the sign-in command for their slot.
 
@@ -224,8 +226,7 @@ client_secret = "..."
 imports):
 
 ```rust
-pub struct SendEmail { provider: Provider, from: Mailbox, timeout: Duration,
-                      warn: Arc<dyn Fn(&str) + Send + Sync> }  // NAME = "send_email"
+pub struct SendEmail { config: EmailConfig }  // NAME = "send_email"
 pub struct EmailArgs { to: Vec<String>, cc: Option<Vec<String>>, bcc: Option<Vec<String>>,
                        subject: String, body: String, html: Option<String> }   // deny_unknown_fields
 pub enum Provider { Gmail { endpoint: Url, token: Arc<dyn AccessToken> },
@@ -475,7 +476,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   two providers, registered only with `[email]`) and a new `## Email` section after `## Web
   search`: the two providers, the guarantees (no secret in settings, no env var, credentials in
   `credentials.toml`), gating (guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`,
-  a deny when headless cannot ask, allow rules, no fast-path tier), the no-attachments limit, and the MCP alternative (official Gmail server for reading
+  denied in `dontAsk` and when headless cannot ask, allow rules, no fast-path tier), the
+  no-attachments limit, and the MCP alternative (official Gmail server for reading
   and drafts, Resend for transactional mail) plus the `curl smtps://` fallback.
 - `docs/configuration.md`: `[email]` in the per-key scope table and the key reference; two
   alternative `credentials.toml` examples — `[email]` with `password`, or `[email.oauth]` — never
