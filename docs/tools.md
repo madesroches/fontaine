@@ -262,9 +262,10 @@ containment denial for a path outside every root points at it.
   in the guardian's workspace roots, in hook payloads and in the headless `init` event. Subagents
   share their parent's scratch directory.
 - It is removed when the session ends, including before a `/resume` or `/branch` starts the next
-  one. A session that dies without cleaning up (a crash, `kill -9`) is swept by the next Fontaine
-  start: each session holds a lock beside its directory, and a directory whose lock is free is
-  removed. A resumed session reuses its path.
+  one. A tree holding read-only files or directories (such as a Go module cache) is made writable
+  and removed. A session that dies without cleaning up (a crash, `kill -9`) is swept by the next
+  Fontaine start: each session holds a lock beside its directory, and a directory whose lock is
+  free is removed. A resumed session reuses its path.
 - If it cannot be created, a warning says why and the session runs with the roots it had before.
 
 On Windows the path forms Fontaine accepts include drive letters, UNC paths and MSYS-style

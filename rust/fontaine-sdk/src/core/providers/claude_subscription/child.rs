@@ -277,22 +277,28 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = seen.clone();
-        let scratch =
-            Scratch::new(Warn::to(move |m| sink.lock().unwrap().push(m.to_owned()))).unwrap();
-        let path = scratch.path.clone();
-        std::fs::create_dir(path.join("inner")).unwrap();
-        std::fs::write(path.join("inner").join("f"), b"x").unwrap();
-        std::fs::set_permissions(path.join("inner"), std::fs::Permissions::from_mode(0o555))
-            .unwrap();
+        // `Scratch::new` puts its directory in the system temp dir, whose mode cannot be taken
+        // away, so the parent that fails the removal is one the test owns.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scratch");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("f"), b"x").unwrap();
+        let scratch = Scratch {
+            path: path.clone(),
+            warn: Warn::to(move |m| sink.lock().unwrap().push(m.to_owned())),
+        };
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
         // Permission bits do not bind root, so the removal cannot fail there.
-        let bound = std::fs::write(path.join("inner").join("probe"), b"x").is_err();
+        let bound = std::fs::write(temp.path().join("probe"), b"x").is_err();
         drop(scratch);
-        std::fs::set_permissions(path.join("inner"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let leftover = path.exists();
         let _ = std::fs::remove_dir_all(&path);
         if !bound {
+            assert!(!leftover);
             return;
         }
+        assert!(leftover);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert!(seen[0].contains("temporary directory"), "{seen:?}");

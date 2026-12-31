@@ -37,6 +37,25 @@ pub(crate) fn write_executable(path: &Path, body: &str) {
     panic!("{} stayed busy for 5s", path.display());
 }
 
+/// Builds the tree a Go module cache keeps under `root`: `pkg/mod/go@v1/go.mod` with the file
+/// mode `0444` and every directory from `root` down to `go@v1` mode `0555`, so unlinking the
+/// file needs a write permission the parent directory does not have.
+pub(crate) fn go_module_cache(root: &Path) {
+    let module = root.join("pkg").join("mod").join("go@v1");
+    std::fs::create_dir_all(&module).unwrap();
+    let source = module.join("go.mod");
+    std::fs::write(&source, b"module example.com/m").unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+    for d in [
+        &module,
+        &root.join("pkg").join("mod"),
+        &root.join("pkg"),
+        root,
+    ] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

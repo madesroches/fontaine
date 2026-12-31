@@ -24,6 +24,11 @@ All notable changes are recorded here. The format follows
   `stream-json` output, and in the embed API it arrives on the turn whose wait it ended instead
   of the next turn (#1121).
 
+#### Permissions
+
+- A stale scratch directory holding read-only files or directories (such as a Go module cache) is
+  made writable and removed instead of surviving every sweep and warning on each start (#1122).
+
 ## [0.3.0] - 2026-12-30
 
 **Breaking for SDK embedders:** the SDK now builds on rig 0.47. `fontaine_sdk::ToolExecutionError` (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47, and `core::session::CompactReason` is Fontaine's own type, no longer `rig_memory::CompactReason` (#1022). The command shell is `bash -c` when a bash is found at startup (#1043), which makes `CommandShell::Sh` `CommandShell::Posix(PosixShell)`, gives `CommandShell::select` a `posix` argument, and adds a `posix` field to `Shells`, `SessionPrep`, `AgentSetup`, `RegistryParams`, `ShellSettings` and `ShellTool`, and an `is_executable` field to `tools::git_bash::Probe`; `tools::jobs::cut::exit_line` takes the shell name as a second argument, `tools::jobs::JobError::Spawn` carries the program that failed to start, and `tools::jobs::JobError::ThreadSpawn` is new.
