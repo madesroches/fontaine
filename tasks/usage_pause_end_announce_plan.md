@@ -14,10 +14,12 @@ pause, not in the test: the end must be announced before anyone can observe it.
 
 ## Current State
 
-- `UsagePause` (`rust/fontaine-sdk/src/core/usage_pause.rs:139`) keeps its state in a `watch`
-  channel. `UsagePause::observe` (line 293) registers synchronous observers — the session's ledger
-  and audit record (`core/gate.rs:844`, `wire_usage_pause`) and each surface's stream
-  (`run.rs:1146`, `EventSink::usage_observer`). Its doc states the contract: an observer "runs
+- `UsagePause` (`rust/fontaine-sdk/src/core/usage_pause.rs:207`) keeps its state in a `watch`
+  channel (`Shared::tx`, line 157). `UsagePause::observe` (line 293) registers synchronous
+  observers — the session's ledger and audit record (`core/gate.rs:844`, `wire_usage_pause`) and
+  the two surfaces that stream pause events, the embed sink (`session.rs:685`) and `fontaine -p
+  --output-format stream-json` (`rust/fontaine/src/headless.rs:99`), through
+  `EventSink::usage_observer` (`run.rs:1146`). Its doc states the contract: an observer "runs
   where the event happens, so events reach it in order and before anything the pause then
   releases".
 - `Shared::end` (line 170) breaks that contract. It applies the whole end in one
@@ -38,9 +40,9 @@ pause, not in the test: the end must be announced before anyone can observe it.
   (`session.rs:695`) that event is still in the channel when the next `send` starts, so the turn
   yields it before the runtime error; in `fontaine -p --output-format stream-json` the line is
   printed after the final `result` line.
-- `Shared::engage` (via `UsagePause::engage`, line 317) announces the beginning after mutating the
-  state too, but a pause beginning releases nothing, so no event can be emitted ahead of
-  `usage_paused`; only the end is a hole.
+- `UsagePause::engage` (line 317) announces the beginning after mutating the state too, but a
+  pause beginning releases nothing, so no event can be emitted ahead of `usage_paused`; only the
+  end is a hole.
 - The regression tests already at the surfaces: `rust/fontaine/tests/embed.rs:318`
   (`a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`) and
   `rust/fontaine/tests/usage_limit_headless.rs:64`
@@ -103,16 +105,19 @@ wins the claim and only the winner announces.
      comment: no reader sees the pause ended before the observers have heard of it,
    - add `!s.ending` to the three guards that would act on a pause that is ending:
      `check_source`'s probe-opening guard (line 773) and its spent-window branch (line 759), and
-     `drive`'s `reset_at` write (line 675).
+     `drive`'s `reset_at` write (line 678).
 2. `rust/fontaine-sdk/src/core/usage_pause/tests.rs`: add the unit test below.
 3. `rust/fontaine/tests/embed.rs`: add the ordering assertion below to
    `a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`.
 4. `docs/headless.md` (`#usage-windows`, around line 239): say that a `usage_resumed` that ends
    the run is streamed before the `result` that reports it.
 5. `docs/embedding.md` (`Turns and events`, line 151) and `Session::send`'s rustdoc
-   (`rust/fontaine-sdk/src/session.rs:753-756`): say that a `usage_resumed` ending the turn's own
+   (`rust/fontaine-sdk/src/session.rs:752-755`): say that a `usage_resumed` ending the turn's own
    wait arrives on that turn before its `result`, while events emitted between turns still arrive
    on the next turn.
+6. `CHANGELOG.md`: add an entry under `## [Unreleased]` → `### Fixed` for #1121 saying that a
+   `usage_resumed` that ends the run is now streamed before the `result` in `stream-json` output,
+   and that it arrives on the embed turn whose wait it ended instead of the next turn.
 
 ## Files to Modify
 
@@ -122,6 +127,7 @@ wins the claim and only the winner announces.
 - `rust/fontaine/tests/embed.rs`
 - `docs/headless.md`
 - `docs/embedding.md`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -134,26 +140,21 @@ wins the claim and only the winner announces.
   changes is the event the run's own turn was waiting for: it arrives on that turn, before its
   `result`, and `docs/embedding.md` and `Session::send`'s rustdoc are tightened to say so.
 
-## Documentation
-
-- `docs/headless.md` `#usage-windows`: one sentence on the `usage_resumed` / `result` order.
-- `docs/embedding.md` (`Turns and events`) and `Session::send`'s rustdoc: a `usage_resumed`
-  ending the turn's own wait arrives on that turn before its `result`; events emitted between
-  turns still arrive on the next turn.
-
 ## Testing Strategy
 
 - Unit, `rust/fontaine-sdk/src/core/usage_pause/tests.rs`
   (`#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`, because the observer blocks its
   thread): `the_end_is_announced_before_any_reader_can_observe_it`. Register an observer that, on
-  `PauseEvent::Resumed`, signals a `oneshot` and then blocks on a `std::sync::mpsc` channel's
-  receiver; engage a pause, then end it (`cancel()`) from a spawned task. Once the signal shows
-  the observer is running its announce:
+  `PauseEvent::Resumed`, signals a `oneshot` and then blocks on a `std::sync::mpsc::Receiver<()>`
+  shared as an `Arc<Mutex<…>>` (the shape `observers_hear_both_ends` uses), keeping the closure
+  `Sync`; engage a pause, then end it (`cancel()`) from a spawned task. Once the signal shows the
+  observer is running its announce:
   - assert `pause.is_paused()` and `pause.failure().is_none()` — both fail today, where the state
     change precedes the announce;
-  - spawn `pause.wait_ready()` and assert it does not finish within a short `timeout` (the waiter
-    must stay held until the announce is done);
-  - release the observer, then assert `wait_ready()` returns `Some(PauseEnd::Cancelled)` and
+  - spawn `pause.wait_ready()` and, with its `JoinHandle` awaited through `&mut` so it can be
+    awaited again afterwards, assert it does not finish within a short `tokio::time::timeout` (the
+    waiter must stay held until the announce is done);
+  - release the observer, then assert the handle returns `Some(PauseEnd::Cancelled)` and
     `failure()` is `Some`.
 - Integration, `rust/fontaine/tests/embed.rs`: in
   `a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`, assert
@@ -170,4 +171,24 @@ wins the claim and only the winner announces.
 
 ## Open Questions
 
-None.
+- **A panic in an observer during `announce` leaves the pause unfinishable** (Design → Claim /
+  Announce / Commit): with `ending` set at claim and cleared only at commit, an unwind out of
+  `announce` (outside the watch lock) leaves `ending = true` and `active = Some` forever; every
+  later `end` — including `drive`'s deadline end and the human's `resume`/`cancel` — bails, so
+  `admit_with` parks in `rx.changed()` and `closed()` never resolves. Reachability is nil for
+  today's observers (the ledger append returns `io::Result` and panics only on prior poison, the
+  stream observers discard send and IO errors), and the codebase has no `catch_unwind` convention
+  around observers. Decide: state in the plan that observers must not panic (and record the
+  resulting liveness invariant), or guard the announce so `ending` is cleared/committed on unwind —
+  a mechanism the plan does not currently contain (e.g. a drop guard that owns the claim and runs
+  the commit in `Drop`, optionally with `catch_unwind(AssertUnwindSafe(..))` around
+  `self.announce(..)`).
+- **`clear_failure` is missing from the enumeration of writes that act on a pause while it is
+  ending** (Design → Claim step): `clear_failure` (`usage_pause.rs:522-525`) takes `terminal`,
+  which is `None` during the claim-to-commit window, so a clear landing in the window is a no-op
+  and the commit then sets `terminal` for a failure end; today a clear landing after the state
+  change wins, so the losing window grows by the announce (a ledger fsync plus an audit write), and
+  its callers are real (`gate/usage.rs:213` via `gate_idle`, `fontaine-tui/src/ui/turn.rs:1357,1802`),
+  with a new turn seeing a failure the clear was meant to drop. Decide: name `clear_failure` in
+  that enumeration and record the accepted consequence in `## Trade-offs`, or make a clear landing
+  in the window survive the commit — a mechanism the plan does not contain.
