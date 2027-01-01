@@ -86,6 +86,16 @@ fn job(
     if rollback && cfg!(windows) {
         return (replaced, Notice::warning(ROLLBACK_REFUSAL, None));
     }
+    // A rollback does no network I/O, so it runs before the session is built: a broken network
+    // configuration must not block restoring the previous binary.
+    if rollback {
+        let result = super::rollback(receipt_path, current_exe, data_dir);
+        let state = match &result {
+            Ok(Rollback::Restored { .. }) => UpdateState::Idle,
+            _ => replaced,
+        };
+        return (state, report_rollback(result));
+    }
     let session = match super::session(
         config,
         receipt_path.to_path_buf(),
@@ -101,32 +111,23 @@ fn job(
         Ok(runtime) => runtime,
         Err(e) => return not_started(replaced, &e),
     };
-    if rollback {
-        let result = super::rollback(receipt_path, current_exe, data_dir);
-        let state = match &result {
-            Ok(Rollback::Restored { .. }) => UpdateState::Idle,
-            _ => replaced,
-        };
-        (state, report_rollback(result))
-    } else {
-        let result = runtime.block_on(super::apply_now(
-            &session.client,
-            &session.params,
-            data_dir,
-            cfg!(windows),
-            &helper::launch,
-        ));
-        let state = match &result {
-            Ok(Applied::Outcome(Outcome::Updated { channel, to, .. })) => UpdateState::Installed {
-                version: super::short_version(*channel, to),
-            },
-            Ok(Applied::Staged { version }) => UpdateState::Staged {
-                version: version.clone(),
-            },
-            _ => replaced,
-        };
-        (state, report(result))
-    }
+    let result = runtime.block_on(super::apply_now(
+        &session.client,
+        &session.params,
+        data_dir,
+        cfg!(windows),
+        &helper::launch,
+    ));
+    let state = match &result {
+        Ok(Applied::Outcome(Outcome::Updated { channel, to, .. })) => UpdateState::Installed {
+            version: super::short_version(*channel, to),
+        },
+        Ok(Applied::Staged { version }) => UpdateState::Staged {
+            version: version.clone(),
+        },
+        _ => replaced,
+    };
+    (state, report(result))
 }
 
 fn not_started(
