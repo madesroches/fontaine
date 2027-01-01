@@ -141,17 +141,18 @@ impl UpdateState {
 #[derive(Clone)]
 pub struct Updater {
     state: tokio::sync::watch::Sender<UpdateState>,
-    job: std::sync::Arc<dyn Fn(bool) + Send + Sync>,
+    job: std::sync::Arc<dyn Fn(bool, UpdateState) + Send + Sync>,
 }
 
 impl Updater {
     pub fn new(state: tokio::sync::watch::Sender<UpdateState>,
-               job: impl Fn(bool) + Send + Sync + 'static) -> Updater;
+               job: impl Fn(bool, UpdateState) + Send + Sync + 'static) -> Updater;
     /// What the welcome shows; read each draw, never blocks.
     pub fn state(&self) -> UpdateState;
     pub fn publish(&self, state: UpdateState);
-    /// `/update`: marks the install in flight and starts the job (`true` for `--rollback`).
-    /// `false` when an update is already running.
+    /// `/update`: publishes `Updating` and starts the job with `true` for `--rollback` and with
+    /// the state `Updating` replaced, so the job can republish it when it has nothing newer to
+    /// say. `false` when an update is already running.
     pub fn start(&self, rollback: bool) -> bool;
 }
 ```
@@ -207,15 +208,22 @@ pub enum Check {
     Available { channel: Channel, tag: String, version: String },
 }
 
-/// The pointer's answer for this install, without downloading anything.
-pub async fn check(client: &reqwest::Client, params: &Params<'_>) -> Result<Check, UpdateError>;
+/// The pointer's answer for this install, without downloading anything. `skip` is the
+/// `update-skip` record the background pass reads (`auto::read_skip`, widened to `pub(super)`),
+/// so a build the user rolled back from answers `UpToDate` as `prepare` does.
+pub async fn check(
+    client: &reqwest::Client,
+    params: &Params<'_>,
+    skip: Option<&Build>,
+) -> Result<Check, UpdateError>;
 
 /// The label a build is shown by: `dev.5` for a dev build, `v0.4.1` for a release one.
 pub fn short_version(channel: Channel, text: &str) -> String;
 ```
 
 `check` is `receipt::locate` → `release_index::installed_build` → `release_index::latest` →
-`compare`, and nothing else. `short_version` reads `0.1.0-dev.5+bbbbbbb` and the tag `dev-5` as
+`compare`, `UpToDate` when the pointer is no newer or names `skip`, and nothing else.
+`short_version` reads `0.1.0-dev.5+bbbbbbb` and the tag `dev-5` as
 `dev.5`, adds the `v` a release version lacks, and returns anything it cannot parse unchanged.
 
 **Applying now, staging on Windows** (`update/mod.rs`):
@@ -247,9 +255,9 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
 **The pass learns to check and to report** (`update/auto.rs`):
 
 - `Mode` gains `Check`. `Pass::run` after the stamp and the lock, for `Mode::Check`: `super::check`
-  → publish `Available` (or nothing) → log `"available"` / `"up-to-date"` / `"network-error"`,
-  record a failure for anything else, and return **without downloading**. `Mode::native()` is
-  unchanged.
+  with the same `read_skip` record the pass builds `PrepareOpts` from → publish `Available` (or
+  nothing) → log `"available"` / `"up-to-date"` / `"network-error"`, record a failure for anything
+  else, and return **without downloading**. `Mode::native()` is unchanged.
 - `Pass` gains `progress: Option<&'a dyn Fn(UpdateState)>`; it publishes `Available` from a check,
   `Installed` from `install_now`'s successful `Updated`, and `Staged` from `stage` when the helper
   launched. `auto::spawn` takes the mode and a `Box<dyn Fn(UpdateState) + Send + Sync>` and hands
@@ -271,16 +279,27 @@ pub fn updater(state: watch::Sender<UpdateState>, config: &Config, dirs: &Dirs, 
 /// the install cannot update itself.
 pub fn report(result: Result<Applied, UpdateError>) -> Notice;
 
-/// The same for `--rollback`: `rolled back from X to Y (dev channel)`, the reason nothing was
-/// restored, or the Windows refusal.
+/// The same for `--rollback`: `rolled back from X to Y (dev channel)`, or the reason nothing was
+/// restored.
 pub fn report_rollback(result: Result<Rollback, UpdateError>) -> Notice;
 ```
 
 The job thread builds the client and `Params` from the captured config and environment (the
 `update::run` prelude, lifted into a shared `fn session(config, host)` the CLI and the job both
 call), runs `apply_now(..., cfg!(windows), &helper::launch)` or `rollback(...)` on a
-current-thread runtime, publishes `Installed` / `Staged` / `Idle` into the watch and sends
-`report(...)` on the notice sender. `lib.rs::start_self_update` becomes
+current-thread runtime, publishes into the watch and sends `report(...)` (`report_rollback(...)`
+for `--rollback`) on the notice sender. On Windows it refuses `--rollback` before calling
+`rollback`, with the refusal text `run_rollback` prints lifted beside `session`. What it publishes,
+per outcome:
+
+- `Applied::Outcome(Outcome::Updated { .. })` → `Installed { version }`;
+- `Applied::Staged { version }` → `Staged { version }`;
+- `Rollback::Restored { .. }` → `Idle`;
+- an `UpToDate` answer, a failed `apply_now`, a failed `rollback`, or `NothingToRestore` → the
+  state `Updating` replaced, unchanged, so a `Staged` or `Installed` row a second `/update` meets
+  in the same process stays standing (§1).
+
+`lib.rs::start_self_update` becomes
 `fn start_self_update(...) -> Option<fontaine_tui::Updater>`: `None` only for a headless run,
 otherwise the updater always exists (so `/update` works with `[updates] check = false` too), and
 the pass starts only when `should_start` says so, with `Mode::native()` when `auto_update` is on
@@ -301,13 +320,15 @@ and `Mode::Check` otherwise. The updater travels in `SessionStart` → `run_inte
 
 ### 6. The welcome block draws it
 
-`welcome.rs`: `Slots` gains `update: Option<usize>` — `Some(4)` for both full layouts, `Some(3)`
-for `NARROW`, `None` (the tagline row is reused) for compact — and `nib_rows` fills that row from
+`welcome.rs`: `Slots` gains `update: usize` — 4 for both full layouts, 3 for `NARROW`; the compact
+tier takes no `Slots`, its tagline row is reused — and `nib_rows` fills that row from
 `fn update_pieces(app: &App, keys: usize, accent: Style, dim: Style) -> Option<Vec<Piece>>`:
 `Available` reuses the hint shape (`/update` accent, padded to `keys`, `install {version}` dim),
 the other states are a single dim run. `compact_rows` puts the same pieces where the tagline goes
-and drops the tagline when they exist. Everything still goes through `line()`, so a narrow frame
-clips with `…` and never exceeds the width. `reserved()` is untouched.
+and drops the tagline when they exist. Everything still goes through `line()`, so a row that does
+not fit is clipped with `…` and never exceeds the width: in the narrow tier only `Installed` and
+`Staged` (56 and 57 columns, 19 of them the nib column) clip, `Available` being 42 there, which
+clips only in a compact frame below 25 columns. `reserved()` is untouched.
 
 ### 7. Screen reader
 
@@ -331,9 +352,11 @@ is.
 - No new file, no new stamp, no new log line and no new persisted availability: the state is
   in-process, and the next launch's `update-applied.json` marker still announces an automatic
   install.
-- A manual `/update` writes no marker (`fontaine update` does not either), no `updates.jsonl` line
-  and no `update-state.json` entry; `/update --rollback` still writes `update-skip`, which is what
-  rollback means.
+- A manual `/update` writes none of these itself, exactly as `fontaine update` does: no marker, no
+  `updates.jsonl` line and no `update-state.json` entry. On Windows the staged helper writes
+  `updates.jsonl` and `update-applied.json` when it swaps, so the next launch announces the update,
+  as it does for a staged background update. `/update --rollback` still writes `update-skip`, which
+  is what rollback means.
 - Headless runs (`-p`, `fontaine send`, ACP) have no welcome, no updater and never update.
 - An attached device gets no updater: the mirror carries no update state, so its welcome has no
   update row, and `/update` is refused on it.
@@ -354,15 +377,17 @@ is.
 7. **`update/mod.rs`** — `Check`, `check`, `short_version`, `Applied`, `apply_now`; lift the
    `run` prelude (network, client, receipt path, params) into a helper the CLI and the TUI job
    share.
-8. **`update/auto.rs`** — `Mode::Check`, the check branch, `Pass.progress` and its three
-   publications, `should_start`'s new parameter, `spawn`'s mode and sink.
+8. **`update/auto.rs`** — `Mode::Check`, the check branch, `read_skip` widened to `pub(super)`,
+   `Pass.progress` and its three publications, `should_start`'s new parameter, `spawn`'s mode and
+   sink.
 9. **`update/tui.rs`** (new) — `updater`, the job thread, `report`, `report_rollback`; `lib.rs` —
    `start_self_update` returns `Option<Updater>`, `SessionStart`/`run_interactive`/`fontaine_tui::run`
    carry it.
 10. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check`, the scope rule, the
     catalog row.
-11. **Docs and the master plan** — as listed under Documentation, including a dated line in
-    `tasks/fontaine_harness_plan.md`'s `## Decisions` for the new key and the welcome row.
+11. **Docs and the master plan** — as listed under Documentation, including a dated line at the end
+    of `### Build and release` in `tasks/fontaine_harness_plan.md`'s `## Decisions` for the new key
+    and the welcome row.
 12. **Tests** — as listed under Testing Strategy.
 
 ## Files to Modify
@@ -377,7 +402,8 @@ is.
 - `rust/fontaine-sdk/src/core/config/settings.rs`, `config/merged.rs`, `config_scope.rs`,
   `config_catalog.rs`
 - `docs/tui.md`, `docs/installing.md`, `docs/configuration.md`, `docs/terminal.md`, `docs/remote.md`
-- `tasks/fontaine_harness_plan.md` (`## Decisions`)
+- `CHANGELOG.md`
+- `tasks/fontaine_harness_plan.md` (`## Decisions`, `### Build and release`)
 
 ## Trade-offs
 
@@ -411,9 +437,13 @@ is.
 
 - 2026-12-30: The welcome row takes the full tier's free row above the hints and the tagline's row
   in the narrow and compact tiers, so no tier's gate height or `reserved()` changes.
+- 2026-12-30: A manual `/update` writes no `updates.jsonl` line, matching `fontaine update`; on
+  Windows only the staged helper writes one when it swaps.
 
 ## Documentation
 
+- `CHANGELOG.md`: an `[Unreleased]` entry for `/update [--rollback]`, the welcome update row and
+  `[updates] check`.
 - `docs/tui.md`: the welcome section (`:112`) gains the update row, when each state is shown, and
   that a device has none; the commands table (`:879`) gains an `/update [--rollback]` row.
 - `docs/installing.md`: "Updating" (`:177`) names `/update` and its wording in the TUI, including
@@ -424,8 +454,8 @@ is.
 - `docs/terminal.md`: the screen-reader table gains the update sentence, printed when the state
   changes.
 - `docs/remote.md`: a device shows no update row and cannot run `/update`.
-- `tasks/fontaine_harness_plan.md`: a dated line in `## Decisions` (updates subsection) for
-  `[updates] check` and the welcome row.
+- `tasks/fontaine_harness_plan.md`: a dated line at the end of `### Build and release` in
+  `## Decisions` for `[updates] check` and the welcome row.
 
 ## Testing Strategy
 
@@ -438,8 +468,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
   on row 3 with the five hints still on rows 4-8; compact (80x8) puts it on row 1 and drops the
   tagline; `Idle` leaves every row exactly as today (no row naming `/update`); each of `Updating`,
   `Installed`, `Staged` draws its own text; `/update` is styled `theme.accent` and the rest `DIM`;
-  at 45 columns the row is clipped with `…` and never exceeds the width; with a viewed agent or
-  after an entry there is no row.
+  at 45 columns the `Installed` and `Staged` rows are clipped with `…` and never exceed the width,
+  while the 42-column `Available` row is drawn whole there and clips only in a compact frame below
+  25 columns; with a viewed agent or after an entry there is no row.
 - `updates.rs`: `plain()` for each state and `None` for `Idle`.
 - `linear.rs`: the sentence prints once when the state becomes non-`Idle` after the welcome was
   already printed, not again on the next render, and the new sentence when the state changes.
@@ -461,10 +492,10 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 
 - `tests/update_cmd.rs`: `check` reports `Available { tag: "dev-5", version: "dev.5" }` for a newer
   published build with **no archive request** (`downloads()` is 0), `UpToDate` for the same build,
-  `NotSelfUpdatable` without a receipt and `Network` for a failing pointer; `apply_now` with
-  `stage = false` replaces the binary and reports `Applied::Outcome(Updated …)`, and with
-  `stage = true` stages the archive for a recording launcher without touching the binary, and
-  reports an `Install` error when the launcher fails.
+  for a build named in `update-skip`, `NotSelfUpdatable` without a receipt and `Network` for a
+  failing pointer; `apply_now` with `stage = false` replaces the binary and reports
+  `Applied::Outcome(Updated …)`, and with `stage = true` stages the archive for a recording launcher
+  without touching the binary, and reports an `Install` error when the launcher fails.
 - `tests/update_auto.rs`: a `Mode::Check` pass against a newer build downloads nothing, logs
   `available` and publishes `Available`; against the same build it logs `up-to-date` and publishes
   nothing; a `Mode::Install` pass publishes `Installed` and a `Mode::Stage` pass publishes `Staged`;
@@ -473,8 +504,7 @@ Everything is reachable by unit or integration tests against fakes; no live netw
   and text it cannot parse.
 - `update/tui.rs` unit tests: `report` for each outcome and error (the installed and staged
   wordings, `already up to date`, the chain, and `upgrade_hint` as the hint for
-  `NotSelfUpdatable`), and `report_rollback` for restored, nothing-to-restore and the Windows
-  refusal.
+  `NotSelfUpdatable`), and `report_rollback` for restored and nothing-to-restore.
 - `fontaine-sdk` config tests: `updates.check` defaults to `true`, merges from the user file, and
   is refused in a project file and from `--settings` beside the existing `updates.auto_update`
   case.
@@ -482,8 +512,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 ## Manual Verification
 
 1. From an install a real installer made, set `[updates] auto_update = false` and
-   `[updates] check = true` in the user settings, then `cargo run --release -p fontaine` from that
-   install: the welcome shows `/update  install vX.Y.Z` within a second; type `/update`, watch
+   `[updates] check = true` in the user settings, then start the installed binary the receipt names
+   — `<prefix>/bin/fontaine`, not `cargo run`, whose `rust/target/release/fontaine` no receipt
+   describes: the welcome shows `/update  install vX.Y.Z` within a second; type `/update`, watch
    `updating…` replace it, then the notice `updated to vX.Y.Z — restart to use it`; quit and start
    again and the welcome has no update row and `fontaine --version` reports the new build. (Needs a
    published release and a real installer install; the pointer, the download and the swap are
@@ -507,5 +538,3 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 
 - Should `/update` offer to quit so a staged Windows update applies at once? The command says it
   installs when you quit; a confirmation that quits is a separate flow and is left out.
-- Should a failed manual `/update` also land in `updates.jsonl`? Left out, matching
-  `fontaine update`.
