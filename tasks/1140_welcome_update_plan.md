@@ -152,20 +152,29 @@ impl Updater {
                job: impl Fn(bool, UpdateState) + Send + Sync + 'static) -> Updater;
     /// What the welcome shows; read each draw, never blocks.
     pub fn state(&self) -> UpdateState;
+    /// Replaces the state unguarded, for the `/update` job and the shell.
     pub fn publish(&self, state: UpdateState);
+    /// The background pass's publish. An `Available` is dropped while the state is `Updating`,
+    /// `Installed` or `Staged`: a check already in flight when `/update` published `Updating`
+    /// must not flip the row back to `/update install …` mid-download, or over a finished row,
+    /// and let a second `/update` through. Every other state replaces the state as `publish`
+    /// does.
+    pub fn publish_pass(&self, state: UpdateState);
     /// A receiver for the loop to poll, so a publish from another thread wakes the idle and
     /// mid-turn waits and the next frame shows it with no key press.
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<UpdateState>;
     /// `/update`: publishes `Updating` and starts the job with `true` for `--rollback` and with
     /// the state `Updating` replaced, so the job can republish it when it has nothing newer to
-    /// say. `false` when an update is already running.
+    /// say. `false` when the state is already `Updating`, which nothing else can clear.
     pub fn start(&self, rollback: bool) -> bool;
 }
 ```
 
 A `watch` channel rather than a mutex: `borrow()` is synchronous (the same shape as `quota_rx` and
 `afk_stops` on `Ui`), a publish never blocks the thread doing the work, and there is no lock to
-poison. `job` returns at once — the shell starts its own thread, as `auto::spawn` does for the
+poison. `publish_pass`'s guard is a `send_if_modified` on the sender, so its read and its write
+are one step and a concurrent publish from the `/update` job cannot slip between them. `job`
+returns at once — the shell starts its own thread, as `auto::spawn` does for the
 background pass — so the `/update` handler stays synchronous.
 
 Wiring:
@@ -276,7 +285,9 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
   `Installed` from any `Ok(Outcome::Updated { .. })` `install_now` gets, with or without
   `receipt_warning` — the binary did change, as `/update`'s rule below says — and `Staged` from
   `stage` when the helper launched. `auto::spawn` takes the mode and a
-  `Box<dyn Fn(UpdateState) + Send + Sync>` and hands `Some(&*sink)` to the pass.
+  `Box<dyn Fn(UpdateState) + Send + Sync>` — built from `Updater::publish_pass`, so a check's
+  `Available` cannot land over a running or finished `/update` — and hands `Some(&*sink)` to the
+  pass.
 - `should_start(headless, check, receipt_path, current_exe)` — `auto_update` leaves the signature
   and becomes the choice of mode in the caller.
 
@@ -472,6 +483,13 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 - 2026-12-30: `/update` runs `apply_now`, staging through the helper on Windows, rather than
   spawning its own executable: a running `fontaine.exe` cannot be replaced, and `fontaine-tui`
   never spawns its own executable.
+- AFK: `/update` does not offer to quit after a Windows stage; the row and the notice already say
+  it installs when you quit, and a confirmation that ends the session is a separate flow outside
+  this issue's scope.
+- AFK: The background pass publishes only through `Updater::publish_pass`, which drops an `Available`
+  while the state is `Updating`, `Installed` or `Staged`, so a check already in flight can neither
+  flip the row back mid-download nor let a second `/update` through, and `Updater::start` needs no
+  second flag.
 
 ## Documentation
 
@@ -507,7 +525,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
   at 45 columns the `Installed` and `Staged` rows are clipped with `…` and never exceed the width,
   while the 42-column `Available` row is drawn whole there and clips only in a compact frame below
   25 columns; with a viewed agent or after an entry there is no row.
-- `updates.rs`: `plain()` for each state and `None` for `Idle`.
+- `updates.rs`: `plain()` for each state and `None` for `Idle`; `publish_pass` drops an
+  `Available` while the state is `Updating`, `Installed` or `Staged` and passes every other
+  publish through.
 - `linear.rs`: the sentence prints once when the state becomes non-`Idle` after the welcome was
   already printed, not again on the next render, and the new sentence when the state changes.
 - `commands.rs`: `/update` and `/update --rollback` parse, `/update x` is the usage error,
@@ -576,16 +596,3 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 5. With the screen reader on, confirm the update sentence is spoken when the daily check answers
    and again when `/update` finishes. (The renderer's output is unit-tested; that a screen reader
    speaks it once per change is not.)
-
-## Open Questions
-
-- Should `/update` offer to quit so a staged Windows update applies at once? The command says it
-  installs when you quit; a confirmation that quits is a separate flow and is left out.
-- Whether to give the background pass and the `/update` job a rule for writing the same
-  `UpdateState` watch, and which rule: a `Mode::Check` pass that was already in flight can publish
-  `Available` after `/update` published `Updating` (or a finished `Installed`/`Staged`), flipping
-  the row back to `/update install …` mid-download and letting a second `/update` through — no
-  corruption, but the state machine cannot hold its own invariants. Proposed fix: either have
-  `Updater::publish` refuse to replace `Updating`/`Installed`/`Staged` with a background
-  `Available`, or have `Updater::start` keep a separate running flag, and write the chosen rule
-  into §2.
