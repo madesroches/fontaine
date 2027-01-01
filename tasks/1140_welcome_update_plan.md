@@ -280,41 +280,58 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
 
 ```rust
 /// The updater the terminal UI offers as `/update` and on the welcome block, with the state the
-/// shell's own threads publish into.
-pub fn updater(state: watch::Sender<UpdateState>, config: &Config, dirs: &Dirs, host: &crate::Host,
+/// shell's own threads publish into. `receipt_path` and `current_exe` are the ones the shell
+/// captured at startup: a swap renames the running binary, after which `current_exe()` names a
+/// `<path> (deleted)` file `receipt::locate` refuses, so a second `/update` or a
+/// `/update --rollback` in the same process must not ask the OS for it again.
+pub fn updater(state: watch::Sender<UpdateState>, config: &Config, dirs: &Dirs,
+               receipt_path: &Path, current_exe: &Path,
                notices: &UnboundedSender<Notice>) -> fontaine_tui::Updater;
 
 /// The notice a manual update reports: `updated to dev.5 (…) — restart to use it`,
 /// `already up to date (0.3.0, dev channel)`, `v0.4.1 staged — it installs when you quit
 /// Fontaine`, or a warning carrying the `UpdateError` chain, with `upgrade_hint` as its hint when
-/// the install cannot update itself.
+/// the install cannot update itself. A set `receipt_warning` makes it a `Notice::warning` whose
+/// headline is the success line and whose hint is the CLI's `the binary was replaced but the
+/// install receipt was not updated: {why}`.
 pub fn report(result: Result<Applied, UpdateError>) -> Notice;
 
 /// The same for `--rollback`: `rolled back from X to Y (dev channel)`, or the reason nothing was
-/// restored.
+/// restored; a set `receipt_warning` adds the CLI's `the binary was restored but the install
+/// receipt was not updated: {why}` as the warning's hint.
 pub fn report_rollback(result: Result<Rollback, UpdateError>) -> Notice;
 ```
 
-The job thread builds the client and `Params` from the captured config and environment (the
-`update::run` prelude, lifted into a shared `fn session(config, host)` the CLI and the job both
-call), runs `apply_now(..., cfg!(windows), &helper::launch)` or `rollback(...)` on a
-current-thread runtime, publishes into the watch and sends `report(...)` (`report_rollback(...)`
-for `--rollback`) on the notice sender. On Windows it refuses `--rollback` before calling
-`rollback`, with the refusal text `run_rollback` prints lifted beside `session`. What it publishes,
-per outcome:
+The job thread builds the client and `Params` from the captured config and environment plus the
+startup-captured `receipt_path` and `current_exe` (the `update::run` prelude, lifted into a shared
+`fn session(config, host, receipt_path, current_exe)` the CLI and the job both call — the CLI
+resolves the two per run, the job never does), runs `apply_now(..., cfg!(windows),
+&helper::launch)` or `rollback(receipt_path, current_exe, &dirs.data)` on a current-thread
+runtime, publishes into the watch and sends `report(...)` (`report_rollback(...)` for
+`--rollback`) on the notice sender. On Windows it refuses `--rollback` before calling `rollback`,
+with the refusal text `run_rollback` prints lifted beside `session`. What it publishes, per
+outcome:
 
-- `Applied::Outcome(Outcome::Updated { .. })` → `Installed { version }`;
+- `Applied::Outcome(Outcome::Updated { .. })` → `Installed { version }`, whether or not
+  `receipt_warning` is set — the binary did change;
 - `Applied::Staged { version }` → `Staged { version }`;
-- `Rollback::Restored { .. }` → `Idle`;
+- `Rollback::Restored { .. }` → `Idle`, whether or not `receipt_warning` is set;
 - an `UpToDate` answer, a failed `apply_now`, a failed `rollback`, or `NothingToRestore` → the
   state `Updating` replaced, unchanged, so a `Staged` or `Installed` row a second `/update` meets
   in the same process stays standing (§1).
 
+A job that cannot get as far as `apply_now`/`rollback` — the thread cannot be spawned, the
+runtime cannot be built, `config.loaded_network(None)` or `build_client` fails, or no receipt path
+was captured at startup — republishes the state `Updating` replaced and sends a `Notice::warning`
+carrying the error chain, as `auto::spawn` and `update::run` do today, so `Updating` is never
+left standing.
+
 `lib.rs::start_self_update` becomes
 `fn start_self_update(...) -> Option<fontaine_tui::Updater>`: `None` only for a headless run,
-otherwise the updater always exists (so `/update` works with `[updates] check = false` too), and
-the pass starts only when `should_start` says so, with `Mode::native()` when `auto_update` is on
-and `Mode::Check` otherwise. `update::auto::startup_notices` runs for every interactive launch,
+otherwise the updater always exists (so `/update` works with `[updates] check = false` too), built
+with the receipt path and `current_exe` the function already captured, and the pass starts only
+when `should_start` says so, with `Mode::native()` when `auto_update` is on and `Mode::Check`
+otherwise. `update::auto::startup_notices` runs for every interactive launch,
 outside the `should_start` gate, so a swap that completed while `check = false` is still announced
 by its `update-applied.json` marker and a pending `update-state.json` failure still reaches the
 user. The updater travels in `SessionStart` → `run_interactive` → `fontaine_tui::run`, so one
@@ -364,9 +381,10 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 
 ### 8. What does not change
 
-- No new file, no new stamp, no new log line and no new persisted availability: the state is
-  in-process, and the next launch's `update-applied.json` marker still announces an automatic
-  install.
+- No new file, no new stamp and no new persisted availability: the state is in-process, and the
+  next launch's `update-applied.json` marker still announces an automatic install. The one new log
+  line is the `available` outcome a check-only background pass writes to `updates.jsonl`; the
+  manual `/update` writes none.
 - A manual `/update` writes none of these itself, exactly as `fontaine update` does: no marker, no
   `updates.jsonl` line and no `update-state.json` entry. On Windows the staged helper writes
   `updates.jsonl` and `update-applied.json` when it swaps, so the next launch announces the update,
@@ -381,8 +399,9 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 1. **`fontaine-tui/src/updates.rs`** — `UpdateState`, `plain()`, `Updater`; `mod updates;` and the
    re-exports in `lib.rs`.
 2. **`fontaine-tui` wiring** — `App::update` and its default in `App::new`; `DriveOptions::update`
-   and its `Default`; `drive`'s destructure, `Ui::update` and `Ui::update_rx`; `Ui::draw`'s
-   refresh; the `update_rx` arm in the idle and mid-turn `select!`s; `run`'s new parameter.
+   and its `Default`; `drive`'s destructure, `Ui::update` and `Ui::update_rx` (and the two `Ui`
+   literals that enumerate every field: `lib.rs` and `ui/tests.rs`); `Ui::draw`'s refresh; the
+   `update_rx` arm in the idle and mid-turn `select!`s; `run`'s new parameter.
 3. **`welcome.rs`** — `Slots::update`, `update_pieces`, the full/narrow row and the compact swap.
 4. **`linear.rs`** — the `update_printed` flag and the sentence.
 5. **`commands.rs`** — `UpdateCommand`, `parse_update_command`, `Command::Update`, `name()`,
@@ -390,8 +409,8 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 6. **`ui/commands/update.rs`** + `ui/mod.rs` — the handler, the immediate group arm and the
    `run_immediate_inner` arm; `ui/commands/mod.rs` declares the module.
 7. **`update/mod.rs`** — `Check`, `check`, `short_version`, `Applied`, `apply_now`; lift the
-   `run` prelude (network, client, receipt path, params) into a helper the CLI and the TUI job
-   share.
+   `run` prelude (network, client, receipt path, params) into a helper that takes the receipt path
+   and `current_exe` from its caller, which the CLI and the TUI job share.
 8. **`update/auto.rs`** — `Mode::Check`, the check branch, `Pass.progress` and its three
    publications, `should_start`'s new parameter, `spawn`'s mode and sink.
 9. **`update/tui.rs`** (new) — `updater`, the job thread, `report`, `report_rollback`; `lib.rs` —
@@ -408,7 +427,7 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 
 - `rust/fontaine-tui/src/updates.rs` (new)
 - `rust/fontaine-tui/src/lib.rs`, `app.rs`, `shutdown.rs`, `welcome.rs`, `linear.rs`, `commands.rs`,
-  `ui/mod.rs`, `ui/commands/mod.rs`, `ui/commands/update.rs` (new)
+  `ui/mod.rs`, `ui/tests.rs`, `ui/commands/mod.rs`, `ui/commands/update.rs` (new)
 - `rust/fontaine-tui/tests/*.rs` (the new `/update` test file; no other test changes)
 - `rust/fontaine/src/update/mod.rs`, `auto.rs`, `tui.rs` (new)
 - `rust/fontaine/src/lib.rs`
@@ -502,8 +521,7 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 - `/update x` prints the usage line and never runs the job; without an updater, `/update` prints
   the not-available notice.
 - a state published on the updater's watch from another thread — no key press, no other event —
-  reaches the rendered frame and the linear output, and the published notice lands in the
-  transcript.
+  reaches the rendered frame, and the published notice lands in the transcript.
 
 `rust/fontaine` tests:
 
@@ -524,7 +542,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
   and text it cannot parse.
 - `update/tui.rs` unit tests: `report` for each outcome and error (the installed and staged
   wordings, `already up to date`, the chain, and `upgrade_hint` as the hint for
-  `NotSelfUpdatable`), and `report_rollback` for restored and nothing-to-restore.
+  `NotSelfUpdatable`), a set `receipt_warning` on `Updated` and on `Restored` becoming a warning
+  with the CLI's receipt text as its hint, and `report_rollback` for restored and
+  nothing-to-restore.
 - `fontaine-sdk` config tests: `updates.check` defaults to `true`, merges from the user file, and
   is refused in a project file and from `--settings` beside the existing `updates.auto_update`
   case.
