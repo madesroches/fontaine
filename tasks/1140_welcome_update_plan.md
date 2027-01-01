@@ -266,13 +266,15 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
 
 - `Mode` gains `Check`. `Pass::run` after the stamp and the lock, for `Mode::Check`: `super::check`
   with the same `read_skip` record the pass builds `PrepareOpts` from → publish `Available` (or
-  nothing) → log `"available"` / `"up-to-date"` / `"network-error"`, record a failure only for
-  `Verify`/`Install` (`NotSelfUpdatable` stays silent, as the pass's own arm does today), and
-  return **without downloading**. `Mode::native()` is unchanged.
+  nothing) → log `"available"` / `"up-to-date"` / `"network-error"`, record no failure at all
+  (`check` answers only `NotSelfUpdatable`, which stays silent as the pass's own arm does today,
+  and `Network`), and return **without downloading**. The trailing `match self.mode` gains a
+  `Mode::Check` arm that applies nothing. `Mode::native()` is unchanged.
 - `Pass` gains `progress: Option<&'a dyn Fn(UpdateState)>`; it publishes `Available` from a check,
-  `Installed` from `install_now`'s successful `Updated`, and `Staged` from `stage` when the helper
-  launched. `auto::spawn` takes the mode and a `Box<dyn Fn(UpdateState) + Send + Sync>` and hands
-  `Some(&*sink)` to the pass.
+  `Installed` from any `Ok(Outcome::Updated { .. })` `install_now` gets, with or without
+  `receipt_warning` — the binary did change, as `/update`'s rule below says — and `Staged` from
+  `stage` when the helper launched. `auto::spawn` takes the mode and a
+  `Box<dyn Fn(UpdateState) + Send + Sync>` and hands `Some(&*sink)` to the pass.
 - `should_start(headless, check, receipt_path, current_exe)` — `auto_update` leaves the signature
   and becomes the choice of mode in the caller.
 
@@ -280,12 +282,14 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
 
 ```rust
 /// The updater the terminal UI offers as `/update` and on the welcome block, with the state the
-/// shell's own threads publish into. `receipt_path` and `current_exe` are the ones the shell
-/// captured at startup: a swap renames the running binary, after which `current_exe()` names a
-/// `<path> (deleted)` file `receipt::locate` refuses, so a second `/update` or a
-/// `/update --rollback` in the same process must not ask the OS for it again.
+/// shell's own threads publish into. `receipt_path` and `current_exe` are what the shell captured
+/// at startup, each `None` when it captured none: a swap renames the running binary, after which
+/// `current_exe()` names a `<path> (deleted)` file `receipt::locate` refuses, so a second
+/// `/update` or a `/update --rollback` in the same process must not ask the OS for it again. The
+/// updater is built with whatever startup captured; the job is where a missing one becomes the
+/// warning below.
 pub fn updater(state: watch::Sender<UpdateState>, config: &Config, dirs: &Dirs,
-               receipt_path: &Path, current_exe: &Path,
+               receipt_path: Option<&Path>, current_exe: Option<&Path>,
                notices: &UnboundedSender<Notice>) -> fontaine_tui::Updater;
 
 /// The notice a manual update reports: `updated to dev.5 (…) — restart to use it`,
@@ -304,13 +308,13 @@ pub fn report_rollback(result: Result<Rollback, UpdateError>) -> Notice;
 
 The job thread builds the client and `Params` from the captured config and environment plus the
 startup-captured `receipt_path` and `current_exe` (the `update::run` prelude, lifted into a shared
-`fn session(config, host, receipt_path, current_exe)` the CLI and the job both call — the CLI
-resolves the two per run, the job never does), runs `apply_now(..., cfg!(windows),
-&helper::launch)` or `rollback(receipt_path, current_exe, &dirs.data)` on a current-thread
-runtime, publishes into the watch and sends `report(...)` (`report_rollback(...)` for
-`--rollback`) on the notice sender. On Windows it refuses `--rollback` before calling `rollback`,
-with the refusal text `run_rollback` prints lifted beside `session`. What it publishes, per
-outcome:
+`fn session(config, receipt_path, current_exe)` the CLI and the job both call — `host` supplied
+only the receipt path — the CLI resolving the two per run, the job never doing so), runs
+`apply_now(..., cfg!(windows), &helper::launch)` or `rollback(receipt_path, current_exe,
+&dirs.data)` on a current-thread runtime, publishes into the watch and sends `report(...)`
+(`report_rollback(...)` for `--rollback`) on the notice sender. On Windows it refuses `--rollback`
+before calling `rollback`, with the refusal text `run_rollback` prints lifted beside `session`.
+What it publishes, per outcome:
 
 - `Applied::Outcome(Outcome::Updated { .. })` → `Installed { version }`, whether or not
   `receipt_warning` is set — the binary did change;
@@ -322,28 +326,29 @@ outcome:
 
 A job that cannot get as far as `apply_now`/`rollback` — the thread cannot be spawned, the
 runtime cannot be built, `config.loaded_network(None)` or `build_client` fails, or no receipt path
-was captured at startup — republishes the state `Updating` replaced and sends a `Notice::warning`
-carrying the error chain, as `auto::spawn` and `update::run` do today, so `Updating` is never
-left standing.
+or `current_exe` was captured at startup — republishes the state `Updating` replaced and sends a
+`Notice::warning` carrying the error chain, as `auto::spawn` and `update::run` do today, so
+`Updating` is never left standing.
 
 `lib.rs::start_self_update` becomes
 `fn start_self_update(...) -> Option<fontaine_tui::Updater>`: `None` only for a headless run,
 otherwise the updater always exists (so `/update` works with `[updates] check = false` too), built
-with the receipt path and `current_exe` the function already captured, and the pass starts only
-when `should_start` says so, with `Mode::native()` when `auto_update` is on and `Mode::Check`
-otherwise. `update::auto::startup_notices` runs for every interactive launch,
-outside the `should_start` gate, so a swap that completed while `check = false` is still announced
-by its `update-applied.json` marker and a pending `update-state.json` failure still reaches the
-user. The updater travels in `SessionStart` → `run_interactive` → `fontaine_tui::run`, so one
-state survives a `/resume` chain.
+with the receipt path and `current_exe` the function already captured, each `None` when it got
+none, and the pass starts only when `should_start` says so, with `Mode::native()` when
+`auto_update` is on and `Mode::Check` otherwise. `update::auto::startup_notices` runs for every
+interactive launch, outside the `should_start` gate, so a swap that completed while
+`check = false` is still announced by its `update-applied.json` marker and a pending
+`update-state.json` failure still reaches the user. The updater travels in `SessionStart` →
+`run_interactive` → `fontaine_tui::run`, so one state survives a `/resume` chain.
 
 ### 5. `[updates] check`
 
 - `rust/fontaine-sdk/src/core/config/settings.rs`: `UpdatesSection { auto_update, check }`.
 - `merged.rs`: `Updates { auto_update: bool, check: bool }`, both `true`, with a `check` merge
   beside `auto_update`'s (`s.updates.as_ref().and_then(|c| c.check)`).
-- `config_scope.rs`: `Rule::user_only("updates.check", UPDATES)` — replacing the executable is not
-  something a repository may switch.
+- `config_scope.rs`: `Rule::user_only("updates.check", UPDATES_CHECK)`, a reason constant of its
+  own, since `check` replaces nothing: the passive startup look-up contacts the release pointer,
+  so only the user file sets it.
 - `config_catalog.rs`: a row beside `updates.auto_update`.
 - Meaning: `check` runs the daily background pass; `auto_update` installs what it finds. So
   `check = true, auto_update = false` reports an available build on the welcome and leaves
@@ -419,8 +424,9 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 10. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check` and its `merged.rs` merge,
     the scope rule, the catalog row.
 11. **Docs and the master plan** — as listed under Documentation, including a dated line at the end
-    of `### Build and release` in `tasks/fontaine_harness_plan.md`'s `## Decisions` for the new key
-    and the welcome row.
+    of `### Build and release` in `tasks/fontaine_harness_plan.md`'s `## Decisions` that amends the
+    2026-11-15 (#175) "`auto_update` opts out" line — `auto_update` now means "install it" and
+    `check` is what turns the passive look-up off — and records the welcome row.
 12. **Tests** — as listed under Testing Strategy.
 
 ## Files to Modify
@@ -434,44 +440,36 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 - `rust/fontaine/tests/update_cmd.rs`, `update_auto.rs`
 - `rust/fontaine-sdk/src/core/config/settings.rs`, `config/merged.rs`, `config_scope.rs`,
   `config_catalog.rs`
+- `rust/fontaine-sdk/tests/config.rs`
 - `docs/tui.md`, `docs/installing.md`, `docs/configuration.md`, `docs/terminal.md`, `docs/remote.md`
 - `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (`## Decisions`, `### Build and release`)
 
-## Trade-offs
-
-- **A handle passed through `run` vs. moving the updater into `fontaine-sdk`**: moving it would
-  pull `minisign-verify`, `tar`, `zip`, `lzma-rs` and `reqwest` into the SDK's semver-stable
-  surface. The `Updater` handle mirrors `clipboard` and `suspend` in `DriveOptions` and keeps the
-  updater one implementation in the bin crate.
-- **A `watch` channel vs. a shared `Mutex`**: the mutex would have to be locked inside the render
-  pass and carries a poison question; the watch channel reads without blocking and matches the
-  quota and activity receivers `Ui` already polls.
-- **The job thread reports through the notice feed vs. returning a value to the awaiting handler**:
-  awaiting would freeze the screen for the length of a download. The feed already carries the
-  background pass's notices, and a notice is what `/plugin` and `/update` reports look like.
-- **A new `[updates] check` key vs. redefining `auto_update = false`**: redefining it ("off stops
-  the install, the check still runs") would take away the only way to keep Fontaine off the network
-  at startup; the new key keeps that choice explicit and makes `auto_update` mean exactly "install
-  it".
-- **In-process state vs. persisting the newest known build**: a file would let a later launch show
-  "available" without any check, at the cost of a new data-dir file, its own staleness rules and a
-  second source for the same fact. In-process state keeps the welcome a pure function of `App` and
-  leaves the next launch's marker notice as the only persisted announcement.
-- **The update row takes a spare row or the tagline vs. growing `reserved()`**: growing the gate
-  would change the viewport height for every update state and break the existing height tests;
-  reusing the tagline row keeps every tier's row budget, the gates and the height tests as they
-  are.
-- **Not spawn-own-exe for `/update`**: `fontaine update` installs in place, which a Windows
-  session cannot do to its own running executable; `/update` needs the stage-and-launch path
-  `apply_now` gives it, and the CLI stays a thin caller of the same functions.
-
 ## Decisions
 
 - 2026-12-30: The welcome row takes the full tier's free row above the hints and the tagline's row
-  in the narrow and compact tiers, so no tier's gate height or `reserved()` changes.
+  in the narrow and compact tiers, so no tier's gate height or `reserved()` changes; growing
+  `reserved()` would move the viewport height in every update state and break the height tests.
 - 2026-12-30: A manual `/update` writes no `updates.jsonl` line, matching `fontaine update`; on
   Windows only the staged helper writes one when it swaps.
+- 2026-12-30: A new user-scope `[updates] check` key separates the passive look-up from the
+  install rather than redefining `auto_update = false`, which would take away the only way to keep
+  Fontaine off the network at startup; `auto_update` now means exactly "install it".
+- 2026-12-30: The updater stays in the bin crate behind an `Updater` handle passed through `run`,
+  like `clipboard` and `suspend` in `DriveOptions`; moving it into `fontaine-sdk` would pull
+  `minisign-verify`, `tar`, `zip`, `lzma-rs` and `reqwest` into its semver-stable surface.
+- 2026-12-30: Update state is in-process only; persisting the newest known build would add a
+  data-dir file with its own staleness rules and a second source for what the next launch's
+  `update-applied.json` marker already announces.
+- 2026-12-30: `Updater` publishes through a `watch` channel rather than a mutex locked in the
+  render pass, which carries a poison question; `borrow()` reads synchronously and matches
+  `quota_rx` and `afk_stops`.
+- 2026-12-30: The `/update` job reports through the existing notice feed from its own thread
+  rather than returning a value to the awaiting handler, which would freeze the screen for the
+  length of a download.
+- 2026-12-30: `/update` runs `apply_now`, staging through the helper on Windows, rather than
+  spawning its own executable: a running `fontaine.exe` cannot be replaced, and `fontaine-tui`
+  never spawns its own executable.
 
 ## Documentation
 
@@ -487,8 +485,11 @@ needs no key press. `welcome::plain()` stays the two lines it is.
 - `docs/terminal.md`: the screen-reader table gains the update sentence, printed when the state
   changes.
 - `docs/remote.md`: a device shows no update row and cannot run `/update`.
+- `docs/index.md`: the terminal-UI bullet in "Use it" names `/update` beside the other built-ins.
 - `tasks/fontaine_harness_plan.md`: a dated line at the end of `### Build and release` in
-  `## Decisions` for `[updates] check` and the welcome row.
+  `## Decisions` amending the 2026-11-15 (#175) "`auto_update` opts out" line — `auto_update` now
+  means "install it" and `check` is what turns the passive look-up off — and recording the welcome
+  row.
 
 ## Testing Strategy
 
