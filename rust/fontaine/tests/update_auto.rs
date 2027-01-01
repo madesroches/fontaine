@@ -221,6 +221,7 @@ async fn pass(
         now,
         mode: Mode::Install,
         launcher: &no_helper,
+        progress: None,
     };
     pass.run(&reqwest::Client::new(), &install.params(server, &keys))
         .await
@@ -416,6 +417,7 @@ async fn an_offline_pass_still_writes_the_stamp() {
         now: SystemTime::now(),
         mode: Mode::Install,
         launcher: &no_helper,
+        progress: None,
     };
     let notices = pass.run(&reqwest::Client::new(), &params).await;
     assert!(notices.is_empty(), "{notices:?}");
@@ -455,6 +457,7 @@ async fn a_pass_racing_a_manual_update_installs_once() {
         now: SystemTime::now(),
         mode: Mode::Install,
         launcher: &no_helper,
+        progress: None,
     };
     let (manual, notices) = tokio::join!(
         update::update(&client, &params),
@@ -502,7 +505,10 @@ fn the_pass_starts_only_for_an_interactive_receipt_install_that_opted_in() {
     );
     assert!(auto::should_start(false, true, receipt, exe));
     assert!(!auto::should_start(true, true, receipt, exe), "-p or send");
-    assert!(!auto::should_start(false, false, receipt, exe), "opted out");
+    assert!(
+        !auto::should_start(false, false, receipt, exe),
+        "check = false"
+    );
     assert!(!auto::should_start(false, true, None, exe));
     assert!(!auto::should_start(false, true, receipt, None));
     let other = install.binary.with_file_name("other");
@@ -648,6 +654,144 @@ fn rollback_exits_3_for_an_install_without_a_receipt() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
+}
+
+#[tokio::test]
+async fn a_check_pass_downloads_nothing_logs_available_and_publishes_it() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new(OLD);
+    serve_signed(&server, &signer, "dev-5", NEW).await;
+    let published = RefCell::new(Vec::new());
+    let publish = |state: fontaine_tui::UpdateState| published.borrow_mut().push(state);
+    let keys = signer.keys();
+    let pass = Pass {
+        data_dir: &install.data,
+        now: SystemTime::now(),
+        mode: Mode::Check,
+        launcher: &no_helper,
+        progress: Some(&publish),
+    };
+    let notices = pass
+        .run(&reqwest::Client::new(), &install.params(&server, &keys))
+        .await;
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(downloads(&server.received_requests().await.unwrap()), 0);
+    assert_eq!(install.log()[0]["outcome"], "available");
+    assert_eq!(install.log()[0]["candidate"], "dev-5");
+    assert_eq!(
+        published.borrow().as_slice(),
+        [fontaine_tui::UpdateState::Available {
+            version: "dev.5".into()
+        }]
+    );
+    assert_eq!(std::fs::read(&install.binary).unwrap(), b"OLD");
+    assert!(!install.data.join(auto::MARKER_FILE).exists());
+    assert!(!install.data.join(auto::STATE_FILE).exists());
+}
+
+#[tokio::test]
+async fn a_check_pass_for_the_same_build_logs_up_to_date_and_publishes_nothing() {
+    let server = MockServer::start().await;
+    let install = Install::new(OLD);
+    serve(
+        &server,
+        &[Published {
+            tag: "dev-3",
+            archive: archive(b"NEW"),
+            signature: None,
+        }],
+    )
+    .await;
+    let published = RefCell::new(Vec::new());
+    let publish = |state: fontaine_tui::UpdateState| published.borrow_mut().push(state);
+    let keys = Signer::new().keys();
+    let pass = Pass {
+        data_dir: &install.data,
+        now: SystemTime::now(),
+        mode: Mode::Check,
+        launcher: &no_helper,
+        progress: Some(&publish),
+    };
+    let notices = pass
+        .run(&reqwest::Client::new(), &install.params(&server, &keys))
+        .await;
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(install.log()[0]["outcome"], "up-to-date");
+    assert!(published.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn an_install_pass_publishes_the_build_it_installed() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new(OLD);
+    serve_signed(&server, &signer, "dev-5", NEW).await;
+    let published = RefCell::new(Vec::new());
+    let publish = |state: fontaine_tui::UpdateState| published.borrow_mut().push(state);
+    let keys = signer.keys();
+    let pass = Pass {
+        data_dir: &install.data,
+        now: SystemTime::now(),
+        mode: Mode::Install,
+        launcher: &no_helper,
+        progress: Some(&publish),
+    };
+    pass.run(&reqwest::Client::new(), &install.params(&server, &keys))
+        .await;
+    assert_eq!(
+        published.borrow().as_slice(),
+        [fontaine_tui::UpdateState::Installed {
+            version: "dev.5".into()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_stage_pass_publishes_the_build_it_staged_once_the_helper_ran() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new(OLD);
+    serve_signed(&server, &signer, "dev-5", NEW).await;
+    let launched = RefCell::new(Vec::new());
+    let launcher = |args: &HelperArgs| {
+        launched.borrow_mut().push(args.clone());
+        Ok(())
+    };
+    let published = RefCell::new(Vec::new());
+    let publish = |state: fontaine_tui::UpdateState| published.borrow_mut().push(state);
+    let keys = signer.keys();
+    let pass = Pass {
+        data_dir: &install.data,
+        now: SystemTime::now(),
+        mode: Mode::Stage,
+        launcher: &launcher,
+        progress: Some(&publish),
+    };
+    pass.run(&reqwest::Client::new(), &install.params(&server, &keys))
+        .await;
+    assert_eq!(
+        published.borrow().as_slice(),
+        [fontaine_tui::UpdateState::Staged {
+            version: "dev.5".into()
+        }]
+    );
+
+    // A helper that did not start leaves nothing published: the build is not staged for it.
+    let failing = RefCell::new(Vec::new());
+    let publish_failing = |state: fontaine_tui::UpdateState| failing.borrow_mut().push(state);
+    std::fs::remove_file(install.data.join(auto::STAMP_FILE)).unwrap();
+    let launcher = |_: &HelperArgs| Err(std::io::Error::other("no copy"));
+    let pass = Pass {
+        data_dir: &install.data,
+        now: SystemTime::now(),
+        mode: Mode::Stage,
+        launcher: &launcher,
+        progress: Some(&publish_failing),
+    };
+    pass.run(&reqwest::Client::new(), &install.params(&server, &keys))
+        .await;
+    assert!(failing.borrow().is_empty(), "{:?}", failing.borrow());
 }
 
 struct HelperRig {
@@ -887,6 +1031,7 @@ async fn windows_mode_stages_a_verified_build_and_starts_a_helper_without_replac
         now: SystemTime::now(),
         mode: Mode::Stage,
         launcher: &launcher,
+        progress: None,
     };
     let notices = pass
         .run(&reqwest::Client::new(), &install.params(&server, &keys))
@@ -933,6 +1078,7 @@ async fn a_failed_helper_launch_is_warned_once_and_the_network_pass_goes_on() {
         now: SystemTime::now(),
         mode: Mode::Stage,
         launcher: &launcher,
+        progress: None,
     };
     let first = pass
         .run(&reqwest::Client::new(), &install.params(&server, &keys))
@@ -983,6 +1129,7 @@ async fn a_stage_that_is_not_newer_is_dropped_and_the_network_pass_goes_on() {
         now: SystemTime::now(),
         mode: Mode::Stage,
         launcher: &launcher,
+        progress: None,
     };
     pass.run(&reqwest::Client::new(), &install.params(&server, &keys))
         .await;

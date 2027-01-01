@@ -124,6 +124,8 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         })
         .1,
         app: App::new(PermissionMode::Manual, "m".into()),
+        update: None,
+        update_rx: None,
         input: unbounded_channel().1,
         prompts,
         agent_events: unbounded_channel().1,

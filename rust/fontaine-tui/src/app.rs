@@ -510,6 +510,8 @@ pub struct App {
     pub usage: Vec<fontaine_sdk::core::quota::AccountUsage>,
     /// When `usage` was taken: a draw reads no clock and does no I/O.
     pub usage_as_of: std::time::SystemTime,
+    /// What the updater last learned about this install, as the welcome block shows it.
+    pub update: crate::UpdateState,
     /// The `/model` picker, or a roles dialog's entry picker, while it is open.
     pub models: Option<ModelPicker>,
     /// The `/resume` picker while it is open.
@@ -681,6 +683,7 @@ impl App {
             bug_drafts: None,
             usage: Vec::new(),
             usage_as_of: std::time::SystemTime::UNIX_EPOCH,
+            update: crate::UpdateState::Idle,
             models: None,
             resume: None,
             rewind: None,

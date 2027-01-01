@@ -127,6 +127,8 @@ const PLUGINS: &str =
     "plugin auto-update changes code the user approved at install, so only the user file sets it";
 const UPDATES: &str =
     "automatic self-update replaces the executable, so only the user file sets it";
+const UPDATES_CHECK: &str =
+    "the passive update look-up contacts the release pointer, so only the user file sets it";
 const GOAL: &str =
     "goal turns run unattended, so only the user file or --settings sets how long they may run";
 const RETRY: &str = "retrying a failed model call is spend, so only the user file or --settings sets how far it goes";
@@ -184,6 +186,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule::user_only("checkpoints", CHECKPOINTS),
     Rule::user_only("plugins.auto_update", PLUGINS),
     Rule::user_only("updates.auto_update", UPDATES),
+    Rule::user_only("updates.check", UPDATES_CHECK),
     Rule::user_or_cli("accounts", USER_FILE),
     Rule::user_or_cli("models", USER_FILE),
     Rule::user_or_cli("network", NETWORK),
@@ -739,6 +742,7 @@ mod tests {
             "[updates]\nauto_update = false\n",
             None,
         ),
+        ("updates.check", "[updates]\ncheck = false\n", None),
         ("context", "[context]\nautocompact_window = 150000\n", None),
         (
             "shell_preclassifier",

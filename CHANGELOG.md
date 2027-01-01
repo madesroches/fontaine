@@ -21,6 +21,16 @@ All notable changes are recorded here. The format follows
   `coordination` tier, its `PreToolUse`/`PostToolUse` hooks see the report as `tool_input.message`,
   `subagent_stop`'s `last_assistant_message` stays the closing text, and the call does not count
   toward the tool-use total (#1130).
+- An `/update [--rollback]` built-in that runs the verified update (or restores the previous build)
+  from inside the terminal UI: it reports `updated to X.Y.Z — restart to use it`, `already up to
+  date (…)` or, on Windows where the swap waits for the last session to exit, `v0.4.1 staged — it
+  installs when you quit Fontaine`, and writes none of the background pass's log, marker or
+  failure records. The welcome block gains one update row — `/update  install v0.4.1`, `updating…`,
+  `updated to v0.4.1 · restart to use it` or `v0.4.1 staged · installs when you quit` — on the
+  full layouts' free row, the narrow tagline's row and in place of the compact tagline, and the
+  screen reader speaks one sentence per state change. A new user-scope `[updates] check` key
+  separates the daily look-up from the install, so `auto_update = false` with `check = true` only
+  reports an available build; a device has no update row and cannot run `/update` (#1140).
 
 #### Tools
 
@@ -43,6 +53,8 @@ All notable changes are recorded here. The format follows
   HookContextQueue` field (#936). `queue_hook_context`, `set_prompt_context`,
   `clear_prompt_context`, `take_hook_context` and `clear_hook_context` move to
   `state.hook_context.{push, set_prompt, clear_prompt, take, clear}`.
+- **Breaking:** `core::config::Updates` gains a public `check: bool` field, the merged `[updates]
+  check` key (#1140).
 
 #### TUI
 

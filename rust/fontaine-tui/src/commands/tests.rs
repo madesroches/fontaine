@@ -265,6 +265,8 @@ fn runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else() {
         "/remote-control-session --ttl 5m",
         "/remote-control-project",
         "/remote-control-project off",
+        "/update",
+        "/update --rollback",
     ] {
         let command = parse_command(immediate).expect("a command");
         assert!(command.runs_mid_turn(), "{immediate}");
@@ -307,6 +309,32 @@ fn runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else() {
         }
         .runs_mid_turn()
     );
+}
+
+#[test]
+fn update_parses_both_forms_and_runs_mid_turn() {
+    assert_eq!(
+        parse_command("/update"),
+        Some(Command::Update(Ok(UpdateCommand { rollback: false })))
+    );
+    assert_eq!(
+        parse_command("/update --rollback"),
+        Some(Command::Update(Ok(UpdateCommand { rollback: true })))
+    );
+    let bad = parse_update_command("x").unwrap_err();
+    assert!(bad.contains("usage: /update [--rollback]"), "{bad}");
+    assert!(matches!(
+        parse_command("/update x"),
+        Some(Command::Update(Err(_)))
+    ));
+    let row = BUILTINS
+        .iter()
+        .find(|builtin| builtin.name == "update")
+        .expect("the update row");
+    assert_eq!(row.hint, Some("[--rollback]"));
+    assert_eq!(row.mid_turn, MidTurn::Yes);
+    assert!(parse_command("/update").expect("a command").runs_mid_turn());
+    assert!(!Command::Update(Ok(UpdateCommand { rollback: false })).main_only());
 }
 
 #[test]

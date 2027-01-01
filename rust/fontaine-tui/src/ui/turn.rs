@@ -1563,6 +1563,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 },
                 // Before the turn: a stopped session gets no further tool-capable model turn.
                 Ok(()) = self.afk_stops.changed() => break TurnEnd::Stopped,
+                // A published update state redraws the frame mid-turn with no key press.
+                Ok(()) = async {
+                    match self.update_rx.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
                 _ = &mut changed => {}
                 _ = &mut display => {}
                 Some(event) = seen.recv() => {

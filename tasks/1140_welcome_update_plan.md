@@ -490,6 +490,19 @@ needs no key press. `welcome::plain()` stays the two lines it is.
   while the state is `Updating`, `Installed` or `Staged`, so a check already in flight can neither
   flip the row back mid-download nor let a second `/update` through, and `Updater::start` needs no
   second flag.
+- Implementation: `start_self_update` keeps the startup capture and delegates to a new
+  `start_update(config, dirs, receipt_path, current_exe, notices)`, because the unit test the plan
+  asks for needs a receipt install that is not the running test binary: `std::env::current_exe()`
+  names that binary, which no temporary receipt can describe.
+- Implementation: `Applied::Staged.version` is the `short_version` display label built in
+  `apply_now`, so the staged notice (`v0.4.1 staged — …`) and the welcome row's `Staged` state both
+  show the same label without the shell re-deriving it.
+- Implementation: `update::session` returns a new `SessionError` (network settings or client build)
+  that the CLI prints and exits `EXIT_CONFIG` on and the job turns into a warning; `run` resolves
+  the receipt path and running executable before loading the network settings, so an install it
+  cannot locate exits 3 before a broken `[network]` section exits 2. `prepare` and `check` share a
+  private `installed(params)` helper, and `run`, `run_rollback` and the job share
+  `unknown_install()`.
 
 ## Documentation
 

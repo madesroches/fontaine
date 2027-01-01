@@ -150,23 +150,33 @@ async fn run_update(
     install: &Install,
     signer: &Signer,
 ) -> Result<Outcome, UpdateError> {
-    let other = Signer::new();
-    let keys = TrustedKeys::from_pub_files(&signer.pub_file(), &other.pub_file()).unwrap();
-    let dev_keys = TrustedKeys::from_pub_files(&other.pub_file(), &signer.pub_file()).unwrap();
-    // The signer is the release key for release-channel installs and the dev key otherwise.
-    let keys = if std::fs::read_to_string(&install.receipt).is_ok_and(|r| r.contains("-dev.")) {
-        &dev_keys
-    } else {
-        &keys
-    };
-    let params = Params {
-        download_base: &server.uri(),
+    let keys = keys_for(install, signer);
+    let params = params_for(server, install, &keys);
+    update::update(&reqwest::Client::new(), &params).await
+}
+
+fn params_for<'a>(server: &MockServer, install: &Install, keys: &'a TrustedKeys) -> Params<'a> {
+    let base: &'static str = Box::leak(server.uri().into_boxed_str());
+    Params {
+        download_base: base,
         receipt_path: install.receipt.clone(),
         current_exe: install.binary.clone(),
         target: TARGET,
         keys,
-    };
-    update::update(&reqwest::Client::new(), &params).await
+    }
+}
+
+/// The keys `signer` holds for `install`'s channel: the release key for a release install and the
+/// dev key otherwise.
+fn keys_for(install: &Install, signer: &Signer) -> TrustedKeys {
+    let other = Signer::new();
+    let release = TrustedKeys::from_pub_files(&signer.pub_file(), &other.pub_file()).unwrap();
+    let dev = TrustedKeys::from_pub_files(&other.pub_file(), &signer.pub_file()).unwrap();
+    if std::fs::read_to_string(&install.receipt).is_ok_and(|r| r.contains("-dev.")) {
+        dev
+    } else {
+        release
+    }
 }
 
 #[tokio::test]
@@ -368,6 +378,249 @@ async fn an_install_without_a_receipt_is_not_self_updatable_and_writes_nothing()
     assert_eq!(std::fs::read(&install.binary).unwrap(), b"OLD");
     assert_eq!(std::fs::read_dir(config_dir).unwrap().count(), 0);
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+async fn archive_requests(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().starts_with(&format!("{DOWNLOAD}/dev-")))
+        .count()
+}
+
+#[tokio::test]
+async fn check_reports_a_newer_build_without_downloading_the_archive() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    serve(
+        &server,
+        Channel::Dev,
+        &[Published {
+            tag: "dev-5",
+            archive: archive(b"NEW"),
+            signature: None,
+        }],
+    )
+    .await;
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let found = update::check(&reqwest::Client::new(), &params, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        update::Check::Available {
+            channel: Channel::Dev,
+            tag: "dev-5".into(),
+            version: "dev.5".into(),
+        }
+    );
+    assert_eq!(archive_requests(&server).await, 0);
+    assert_untouched(&install, "0.1.0-dev.3+aaaaaaa").await;
+}
+
+#[tokio::test]
+async fn check_answers_up_to_date_for_the_same_build_and_for_a_skipped_one() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    serve(
+        &server,
+        Channel::Dev,
+        &[Published {
+            tag: "dev-3",
+            archive: archive(b"NEW"),
+            signature: None,
+        }],
+    )
+    .await;
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let same = update::check(&reqwest::Client::new(), &params, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        same,
+        update::Check::UpToDate {
+            channel: Channel::Dev,
+            version: "0.1.0-dev.3+aaaaaaa".into(),
+        }
+    );
+
+    // A newer build the user rolled back from is skipped exactly as `prepare` skips it.
+    let server = MockServer::start().await;
+    serve(
+        &server,
+        Channel::Dev,
+        &[Published {
+            tag: "dev-5",
+            archive: archive(b"NEW"),
+            signature: None,
+        }],
+    )
+    .await;
+    let params = params_for(&server, &install, &keys);
+    let skipped = update::check(
+        &reqwest::Client::new(),
+        &params,
+        Some(&fontaine::update::release_index::Build::Dev(5)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(skipped, update::Check::UpToDate { .. }),
+        "{skipped:?}"
+    );
+    assert_eq!(archive_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn check_is_not_self_updatable_without_a_receipt_and_a_network_error_when_the_pointer_fails()
+{
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    std::fs::remove_file(&install.receipt).unwrap();
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let err = update::check(&reqwest::Client::new(), &params, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, UpdateError::NotSelfUpdatable { .. }),
+        "{err:?}"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let err = update::check(&reqwest::Client::new(), &params, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UpdateError::Network(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn apply_now_replaces_the_binary_on_disk() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    let new = archive(b"NEW");
+    serve(
+        &server,
+        Channel::Dev,
+        &[Published {
+            tag: "dev-5",
+            signature: Some(signer.sign(&new, "dev", "0.1.0-dev.5+bbbbbbb")),
+            archive: new,
+        }],
+    )
+    .await;
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let data = tempfile::tempdir().unwrap();
+    let launched = std::cell::Cell::new(0);
+    let launcher = |_: &fontaine::update::helper::HelperArgs| {
+        launched.set(launched.get() + 1);
+        Ok(())
+    };
+    let applied = update::apply_now(
+        &reqwest::Client::new(),
+        &params,
+        data.path(),
+        false,
+        &launcher,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&applied, update::Applied::Outcome(Outcome::Updated { to, .. }) if to == "0.1.0-dev.5+bbbbbbb"),
+        "{applied:?}"
+    );
+    assert_eq!(std::fs::read(&install.binary).unwrap(), b"NEW");
+    assert_eq!(install.receipt_version(), "0.1.0-dev.5+bbbbbbb");
+    assert_eq!(launched.get(), 0);
+    // A manual update writes no log, no marker and no state entry.
+    assert!(install.leftovers().is_empty(), "{:?}", install.leftovers());
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn apply_now_stages_the_archive_and_starts_the_launcher_without_touching_the_binary() {
+    let server = MockServer::start().await;
+    let signer = Signer::new();
+    let install = Install::new("0.1.0-dev.3+aaaaaaa");
+    let new = archive(b"NEW");
+    serve(
+        &server,
+        Channel::Dev,
+        &[Published {
+            tag: "dev-5",
+            signature: Some(signer.sign(&new, "dev", "0.1.0-dev.5+bbbbbbb")),
+            archive: new,
+        }],
+    )
+    .await;
+    let keys = keys_for(&install, &signer);
+    let params = params_for(&server, &install, &keys);
+    let data = tempfile::tempdir().unwrap();
+    let launched = std::cell::RefCell::new(Vec::new());
+    let launcher = |args: &fontaine::update::helper::HelperArgs| {
+        launched.borrow_mut().push(args.clone());
+        Ok(())
+    };
+    let applied = update::apply_now(
+        &reqwest::Client::new(),
+        &params,
+        data.path(),
+        true,
+        &launcher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        applied,
+        update::Applied::Staged {
+            version: "dev.5".into()
+        }
+    );
+    assert_eq!(std::fs::read(&install.binary).unwrap(), b"OLD");
+    assert_eq!(install.receipt_version(), "0.1.0-dev.3+aaaaaaa");
+    assert_eq!(launched.borrow().len(), 1);
+    assert_eq!(launched.borrow()[0].target, install.binary);
+    let stage = data
+        .path()
+        .join("update-staged")
+        .join("0.1.0-dev.5+bbbbbbb");
+    assert!(
+        stage
+            .join("fontaine-x86_64-unknown-linux-gnu.tar.xz")
+            .exists()
+    );
+    assert!(install.leftovers().is_empty(), "{:?}", install.leftovers());
+
+    // A launcher that fails is an install error, with the stage left for the next launch.
+    let failing = |_: &fontaine::update::helper::HelperArgs| Err(std::io::Error::other("no copy"));
+    let err = update::apply_now(
+        &reqwest::Client::new(),
+        &params,
+        data.path(),
+        true,
+        &failing,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, UpdateError::Install(_)), "{err:?}");
+    assert_eq!(std::fs::read(&install.binary).unwrap(), b"OLD");
 }
 
 #[test]

@@ -282,11 +282,16 @@ pub struct Updates {
     /// Whether an install made by a Fontaine installer replaces itself in the background at
     /// interactive start.
     pub auto_update: bool,
+    /// Whether an interactive start asks the release pointer whether a newer build is published.
+    pub check: bool,
 }
 
 impl Default for Updates {
     fn default() -> Self {
-        Updates { auto_update: true }
+        Updates {
+            auto_update: true,
+            check: true,
+        }
     }
 }
 
@@ -686,6 +691,9 @@ impl Config {
         }
         if let Some(v) = s.updates.as_ref().and_then(|c| c.auto_update) {
             self.updates.auto_update = v;
+        }
+        if let Some(v) = s.updates.as_ref().and_then(|c| c.check) {
+            self.updates.check = v;
         }
         if let Some(g) = &s.goal {
             self.apply_goal(g);

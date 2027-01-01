@@ -33,7 +33,7 @@ use crate::ui::actions::Deferral;
 use crate::ui::schedule::IDLE_POLL;
 use crate::ui::turn::{CommandOutcome, SkillRun, Submission};
 use crate::usage_prompt::UsagePausePrompt;
-use crate::{Action, App, Command, Input, Prompt, Ui, parse_command};
+use crate::{Action, App, Command, Input, Prompt, Ui, UpdateState, Updater, parse_command};
 use crate::{reports, statusbar};
 use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::{AgentRuntime, Delivered, MessageRefusal, SuggestionInputs};
@@ -245,6 +245,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     fn draw(&mut self, runtime: &AgentRuntime) {
         self.sync_usage(runtime);
+        self.app.update = self
+            .update
+            .as_ref()
+            .map_or(UpdateState::Idle, Updater::state);
         self.app.prune_closed();
         self.app.status.home = runtime.home().map(Path::to_path_buf);
         self.app.set_cwd(&runtime.shell_cwd());
@@ -934,6 +938,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             let statusline_result_rx = &mut self.statusline.result_rx;
             let afk_stops = &mut self.afk_stops;
             let activity = &mut self.activity;
+            let update_rx = &mut self.update_rx;
             let mut activity_changed = false;
             let mut suggestion_reply = self
                 .app
@@ -1006,6 +1011,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         activity_changed = true;
                         Action::None
                     }
+                    // A check or a finished `/update` published on the shell's thread redraws
+                    // the frame without waiting for a key press.
+                    Ok(()) = async {
+                        match update_rx.as_mut() {
+                            Some(rx) => rx.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => Action::None,
                     () = async {
                         match tick {
                             Some(wait) => tokio::time::sleep(wait).await,
@@ -1553,6 +1566,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Vim
             | Command::Keybindings
             | Command::Remote(_)
+            | Command::Update(_)
             | Command::Skills(_)
             | Command::Plugin(_) => {
                 self.run_immediate(runtime, &command);
@@ -1617,6 +1631,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Command::Keybindings => self.keybindings(),
             Command::Exit => self.request_quit(runtime),
             Command::Remote(command) => self.remote_command(runtime, command),
+            Command::Update(command) => self.update_command(command.clone()),
             // These need `&mut AgentRuntime` or an await, which the mid-turn loops lack, so the
             // table must not mark them immediate; the test that walks `BUILTINS` pins it.
             Command::AddDir(_)

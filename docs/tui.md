@@ -131,6 +131,17 @@ clauses until the rest fits the width. With `FONTAINE_ASCII_GLYPHS=1` the nib is
 (`+`, `|`, `o` and `v`). Screen-reader mode prints two plain lines instead, once per fresh
 conversation.
 
+When the updater has something to say the block carries one more row: `/update` and `install v0.4.1`
+while a newer build is published on this install's channel, `updating…` while `/update` runs,
+`updated to v0.4.1 · restart to use it` once the new build is on disk, and
+`v0.4.1 staged · installs when you quit` on Windows, where the swap waits for the last Fontaine
+process from the install to exit. The row sits on the free line between the tagline and the hints
+in the full layouts, on the tagline's line in the narrow one and in place of the tagline in the
+compact one, so no layout grows. Nothing is shown when nothing is known, nothing is newer, the
+install cannot update itself, or the session is an [attached device](remote.md). A `staged` or
+`updated` row stays for the rest of the process, past a `/clear`, until a successful
+`/update --rollback`. Screen-reader mode speaks one sentence per state change.
+
 ## Workspace trust
 
 Before the screen opens, a folder you have not trusted gets the trust prompt. It names what the
@@ -929,6 +940,7 @@ error: an export never overwrites.
 | `/theme [<name>]` | Without an argument, lists the colour themes, marks the current one and names the file the choice is saved to. With a name, switches to that theme at once and saves it as `[tui] theme` in your user settings file. An unknown name is an error that lists the themes. See [Terminal setup](terminal.md#colours). |
 | `/todos` | Expands or collapses the [task list](#the-task-panel), as Ctrl-T does; with no tasks it prints `no tasks`. |
 | `/transcript` | Opens or closes the [transcript view](#the-transcript-view), as Ctrl-O does. Runs immediately, turn or no turn. |
+| `/update [--rollback]` | Runs the verified update [Updating](installing.md#updating) describes, on demand: the newest build on this install's channel replaces the binary now, and the notice says `updated to X.Y.Z — restart to use it` (on Windows the build is staged and a helper swaps it in when the last Fontaine process from the install exits, so the notice says `staged — it installs when you quit Fontaine`). `--rollback` restores the previous build the last update kept and writes `update-skip`; it is refused on Windows. It reports on the notice feed, so the screen stays live while it downloads, and it writes none of the background pass's log, marker or failure records. Host only: a [device](remote.md) cannot run it. |
 | `/<skill> [arguments]` | Runs a [skill](extensions.md#slash-commands-and-arguments). |
 
 Typing `/` lists the built-in commands and your user-invocable skills with their argument hints,

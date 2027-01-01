@@ -45,6 +45,9 @@ pub enum Command {
     /// `/remote-control-session [--ttl <dur>]` and `/remote-control-project [--ttl <dur>] | off`:
     /// remote control of this session. The `Err` is the usage or parse error to show.
     Remote(Result<crate::remote::RemoteCommand, String>),
+    /// `/update [--rollback]`: replaces this install's binary with the newest build on its
+    /// channel. The `Err` is the usage line to show.
+    Update(Result<UpdateCommand, String>),
     /// `/auto-mode-setup`: collect this project's environment facts for the guardian.
     AutoModeSetup,
     /// `/accounts [account]`.
@@ -102,6 +105,22 @@ pub enum Command {
         name: String,
         argument: String,
     },
+}
+
+/// What `/update` is asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateCommand {
+    /// Restores the binary the previous update kept instead of installing.
+    pub rollback: bool,
+}
+
+/// Reads the argument of `/update`.
+pub fn parse_update_command(argument: &str) -> Result<UpdateCommand, String> {
+    match argument.trim() {
+        "" => Ok(UpdateCommand { rollback: false }),
+        "--rollback" => Ok(UpdateCommand { rollback: true }),
+        _ => Err("usage: /update [--rollback]".to_string()),
+    }
 }
 
 /// Whether a command runs while a turn works, or queues like a message.
@@ -216,6 +235,7 @@ impl Command {
             Command::GuardianDisable => Some("guardian-disable"),
             Command::GuardianEnable => Some("guardian-enable"),
             Command::Remote(_) => Some("remote"),
+            Command::Update(_) => Some("update"),
             Command::AutoModeSetup => Some("auto-mode-setup"),
             Command::Accounts(_) => Some("accounts"),
             Command::Roles(_) => Some("roles"),
@@ -268,6 +288,7 @@ impl Command {
                 "a device never switches the guardian or the permission floor",
             )),
             Command::Remote(_) => Some(HostOnly("a device must not authorize or revoke devices")),
+            Command::Update(_) => Some(HostOnly("a device never replaces the host's own binary")),
             Command::Afk(_) => Some(HostOnly(
                 "its report and review are decisions for whoever is at the host",
             )),
@@ -763,6 +784,14 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "show or hide the full transcript view",
         command: |_| Command::Transcript,
+        mid_turn: MidTurn::Yes,
+    },
+    Builtin {
+        name: "update",
+        aliases: &[],
+        hint: Some("[--rollback]"),
+        description: "install the newest build on this install's channel",
+        command: |argument| Command::Update(parse_update_command(&argument)),
         mid_turn: MidTurn::Yes,
     },
     Builtin {

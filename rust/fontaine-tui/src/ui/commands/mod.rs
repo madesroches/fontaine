@@ -13,6 +13,7 @@ mod reports;
 mod rewind;
 mod session;
 mod skills;
+mod update;
 mod vim;
 mod workspace;
 

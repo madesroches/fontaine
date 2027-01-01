@@ -6,6 +6,7 @@ pub mod helper;
 pub mod install;
 pub mod receipt;
 pub mod release_index;
+pub mod tui;
 
 use std::cmp::Ordering;
 use std::io::Write;
@@ -356,6 +357,121 @@ pub enum Prepare {
     Ready(Box<Prepared>),
 }
 
+/// What a check-only answer found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Check {
+    UpToDate {
+        channel: Channel,
+        version: String,
+    },
+    /// `tag` is the release tag (`dev-5`, `v0.4.1`); `version` is the label to show (`dev.5`).
+    Available {
+        channel: Channel,
+        tag: String,
+        version: String,
+    },
+}
+
+/// The label a build is shown by: `dev.5` for a dev build, `v0.4.1` for a release one.
+pub fn short_version(channel: Channel, text: &str) -> String {
+    match channel {
+        Channel::Dev => release_index::dev_build_number(text)
+            .or_else(|| match release_index::tag_build(Channel::Dev, text) {
+                Some(Build::Dev(n)) => Some(n),
+                _ => None,
+            })
+            .map_or_else(|| text.to_string(), |n| format!("dev.{n}")),
+        Channel::Release => {
+            let rest = text.strip_prefix('v').unwrap_or(text);
+            release_index::SemVer::parse(rest)
+                .map_or_else(|| text.to_string(), |v| format!("v{}.{}.{}", v.0, v.1, v.2))
+        }
+    }
+}
+
+/// The install the receipt and running executable name, and the build the receipt version stands
+/// for.
+fn installed(params: &Params<'_>) -> Result<(InstallInfo, Channel, Build), UpdateError> {
+    let info =
+        receipt::locate(&params.receipt_path, &params.current_exe).map_err(not_self_updatable)?;
+    let channel = info.channel;
+    let build = release_index::installed_build(channel, &info.version).ok_or_else(|| {
+        UpdateError::NotSelfUpdatable {
+            channel: Some(channel),
+            cause: Box::new(ReceiptError::Malformed("version is not a Fontaine version")),
+        }
+    })?;
+    Ok((info, channel, build))
+}
+
+/// The pointer's answer for this install, without downloading anything. `skip` is the
+/// `update-skip` record the background pass reads, so a build the user rolled back from answers
+/// `UpToDate` as `prepare` does.
+pub async fn check(
+    client: &reqwest::Client,
+    params: &Params<'_>,
+    skip: Option<&Build>,
+) -> Result<Check, UpdateError> {
+    let (info, channel, installed) = installed(params)?;
+    let release = release_index::latest(client, params.download_base, channel)
+        .await
+        .map_err(index_error)?;
+    let up_to_date = release_index::compare(installed, release.build) != Some(Ordering::Greater)
+        || skip == Some(&release.build);
+    if up_to_date {
+        return Ok(Check::UpToDate {
+            channel,
+            version: info.version,
+        });
+    }
+    Ok(Check::Available {
+        version: short_version(channel, &release.tag),
+        tag: release.tag,
+        channel,
+    })
+}
+
+/// What a manual update did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    Outcome(Outcome),
+    /// Staged for the helper, which swaps it in once no Fontaine runs from the install.
+    Staged {
+        version: String,
+    },
+}
+
+/// `prepare` and then apply: replace the binary, or (`stage`) stage the archive and start the
+/// helper — what Windows needs while a session runs. Ignores `update-skip` and writes no stamp,
+/// no log line and no marker, exactly as `fontaine update` does.
+pub async fn apply_now(
+    client: &reqwest::Client,
+    params: &Params<'_>,
+    data_dir: &Path,
+    stage: bool,
+    launcher: &dyn Fn(&helper::HelperArgs) -> std::io::Result<()>,
+) -> Result<Applied, UpdateError> {
+    match prepare(client, params, &mut PrepareOpts::default()).await? {
+        Prepare::UpToDate { channel, version } => {
+            Ok(Applied::Outcome(Outcome::UpToDate { channel, version }))
+        }
+        Prepare::Ready(prepared) => {
+            if !stage {
+                return install(*prepared).map(Applied::Outcome);
+            }
+            let version = short_version(prepared.verified.channel, &prepared.verified.version);
+            helper::stage(data_dir, &prepared).map_err(|e| UpdateError::Install(Box::new(e)))?;
+            let args = helper::HelperArgs {
+                target: prepared.info.binary_path.clone(),
+                receipt: prepared.info.receipt_path.clone(),
+                data: data_dir.to_path_buf(),
+            };
+            launcher(&args).map_err(|e| UpdateError::Install(Box::new(e)))?;
+            Ok(Applied::Staged { version })
+        }
+    }
+}
+
 /// What `prepare` takes from and tells its caller beyond the result.
 #[derive(Debug, Default)]
 pub struct PrepareOpts {
@@ -373,15 +489,7 @@ pub async fn prepare(
     params: &Params<'_>,
     opts: &mut PrepareOpts,
 ) -> Result<Prepare, UpdateError> {
-    let info =
-        receipt::locate(&params.receipt_path, &params.current_exe).map_err(not_self_updatable)?;
-    let channel = info.channel;
-    let installed = release_index::installed_build(channel, &info.version).ok_or_else(|| {
-        UpdateError::NotSelfUpdatable {
-            channel: Some(channel),
-            cause: Box::new(ReceiptError::Malformed("version is not a Fontaine version")),
-        }
-    })?;
+    let (info, channel, installed) = installed(params)?;
 
     let release = release_index::latest(client, params.download_base, channel)
         .await
@@ -610,6 +718,76 @@ fn print_error(e: &UpdateError) {
     }
 }
 
+/// The refusal `fontaine update --rollback` prints on Windows, where a swap renames the previous
+/// executable aside and deletes it. The terminal UI's job refuses the same way.
+pub const ROLLBACK_REFUSAL: &str = "`update --rollback` is not supported on Windows: an update \
+renames the previous executable aside and deletes it, so there is nothing to restore";
+
+/// The error for a run whose receipt location or running executable is unknown.
+pub(crate) fn unknown_install() -> UpdateError {
+    UpdateError::NotSelfUpdatable {
+        channel: None,
+        cause: "the install receipt location or the running executable is unknown".into(),
+    }
+}
+
+/// The HTTP client and the install parameters one update runs with. `receipt_path` and
+/// `current_exe` belong to the caller: the CLI resolves them per run, and the terminal UI's job
+/// uses what the shell captured at startup, because a swap renames the running binary and
+/// `current_exe()` then names a deleted file `receipt::locate` refuses.
+pub struct Session {
+    pub client: reqwest::Client,
+    pub params: Params<'static>,
+}
+
+/// Why an update could not start before any request.
+#[derive(Debug)]
+pub enum SessionError {
+    /// The network settings the configuration names could not be loaded.
+    Network(fontaine_sdk::tools::tls::NetworkError),
+    /// The HTTP client could not be built.
+    Client(reqwest::Error),
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionError::Network(_) => f.write_str("the network settings could not be loaded"),
+            SessionError::Client(_) => f.write_str("cannot build the HTTP client"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SessionError::Network(e) => Some(e),
+            SessionError::Client(e) => Some(e),
+        }
+    }
+}
+
+/// Builds the client and the install parameters an update of `receipt_path` / `current_exe`
+/// runs with.
+pub fn session(
+    config: &Config,
+    receipt_path: PathBuf,
+    current_exe: PathBuf,
+) -> Result<Session, SessionError> {
+    let network = config.loaded_network(None).map_err(SessionError::Network)?;
+    let client = build_client(&network).map_err(SessionError::Client)?;
+    Ok(Session {
+        client,
+        params: Params {
+            download_base: release_index::DEFAULT_DOWNLOAD_BASE,
+            receipt_path,
+            current_exe,
+            target: env!("FONTAINE_BUILD_TARGET"),
+            keys: TrustedKeys::embedded(),
+        },
+    })
+}
+
 pub fn run(
     args: &crate::cli::UpdateArgs,
     config: &Config,
@@ -619,30 +797,19 @@ pub fn run(
     if args.rollback {
         return run_rollback(dirs, host);
     }
-    let network = match config.loaded_network(None) {
-        Ok(network) => network,
+    let (Some(receipt_path), Ok(current_exe)) =
+        (receipt::receipt_path(&*host.env), std::env::current_exe())
+    else {
+        let e = unknown_install();
+        print_error(&e);
+        return ExitCode::from(e.exit_code());
+    };
+    let session = match session(config, receipt_path, current_exe) {
+        Ok(session) => session,
         Err(e) => {
             eprintln!("fontaine: {}", chain(&e));
             return ExitCode::from(crate::EXIT_CONFIG);
         }
-    };
-    let client = match build_client(&network) {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("fontaine: cannot build the HTTP client: {}", chain(&e));
-            return ExitCode::from(crate::EXIT_CONFIG);
-        }
-    };
-    let keys = TrustedKeys::embedded();
-    let (Some(receipt_path), Ok(current_exe)) =
-        (receipt::receipt_path(&*host.env), std::env::current_exe())
-    else {
-        let e = UpdateError::NotSelfUpdatable {
-            channel: None,
-            cause: "the install receipt location or the running executable is unknown".into(),
-        };
-        print_error(&e);
-        return ExitCode::from(e.exit_code());
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -654,31 +821,18 @@ pub fn run(
             return ExitCode::from(1);
         }
     };
-    let params = Params {
-        download_base: release_index::DEFAULT_DOWNLOAD_BASE,
-        receipt_path,
-        current_exe,
-        target: env!("FONTAINE_BUILD_TARGET"),
-        keys,
-    };
-    exit_for(runtime.block_on(update(&client, &params)))
+    exit_for(runtime.block_on(update(&session.client, &session.params)))
 }
 
 fn run_rollback(dirs: &fontaine_sdk::core::dirs::Dirs, host: &crate::Host) -> ExitCode {
     if cfg!(windows) {
-        eprintln!(
-            "fontaine: `update --rollback` is not supported on Windows: an update renames the \
-             previous executable aside and deletes it, so there is nothing to restore"
-        );
+        eprintln!("fontaine: {ROLLBACK_REFUSAL}");
         return ExitCode::from(1);
     }
     let (Some(receipt_path), Ok(current_exe)) =
         (receipt::receipt_path(&*host.env), std::env::current_exe())
     else {
-        let e = UpdateError::NotSelfUpdatable {
-            channel: None,
-            cause: "the install receipt location or the running executable is unknown".into(),
-        };
+        let e = unknown_install();
         print_error(&e);
         return ExitCode::from(e.exit_code());
     };
@@ -836,5 +990,18 @@ mod tests {
             receipt_warning: None,
         };
         assert_eq!(updated.report(), "updated to dev.2 (0.1.0-dev.2+bbbbbbb)");
+    }
+
+    #[test]
+    fn short_versions_are_the_label_the_interface_shows() {
+        assert_eq!(short_version(Channel::Dev, "0.1.0-dev.5+bbbbbbb"), "dev.5");
+        assert_eq!(short_version(Channel::Dev, "dev-5"), "dev.5");
+        assert_eq!(short_version(Channel::Release, "0.2.0"), "v0.2.0");
+        assert_eq!(short_version(Channel::Release, "v0.2.0"), "v0.2.0");
+        assert_eq!(short_version(Channel::Dev, "whatever"), "whatever");
+        assert_eq!(
+            short_version(Channel::Release, "not a version"),
+            "not a version"
+        );
     }
 }
