@@ -19,6 +19,7 @@ use crate::transcript::{
     Cut, Entry, OUTPUT_ROWS, REASONING_ROWS, Settled, ToolStatus, Transcript, first_line,
     head_lines, is_settled, tail_lines,
 };
+use crate::updates::UpdateState;
 use crate::view;
 use crate::welcome;
 
@@ -447,6 +448,8 @@ pub struct Linear<W: Write> {
     viewed: Option<String>,
     /// The welcome lines have been printed for this fresh conversation.
     welcome_printed: bool,
+    /// The update state whose sentence was last printed.
+    update_printed: UpdateState,
 }
 
 impl<W: Write> Linear<W> {
@@ -462,6 +465,7 @@ impl<W: Write> Linear<W> {
             todos_printed: Vec::new(),
             viewed: None,
             welcome_printed: false,
+            update_printed: UpdateState::Idle,
         }
     }
 
@@ -497,6 +501,15 @@ impl<W: Write> Linear<W> {
         } else if welcome::visible(app) && !self.welcome_printed {
             lines.extend(welcome::plain().map(|line| terminal_text(&line)));
             self.welcome_printed = true;
+        }
+
+        // The update news is said once per state, whenever it lands: a check that answers after
+        // the welcome was printed still reaches the screen reader, and so does a finished update.
+        if self.update_printed != app.update {
+            self.update_printed = app.update.clone();
+            if let Some(sentence) = app.update.plain() {
+                lines.push(terminal_text(&sentence));
+            }
         }
 
         if std::mem::take(&mut app.transcript_print) {
@@ -681,6 +694,46 @@ mod tests {
             proposed_rule: None,
             preview: None,
         }
+    }
+
+    #[test]
+    fn the_update_sentence_prints_once_per_state_change() {
+        let mut rig = Rig::new();
+        let welcome = rig.render();
+        assert!(
+            welcome.contains("A coding agent you can walk away from."),
+            "{welcome}"
+        );
+        assert!(!welcome.contains("is available"), "{welcome}");
+
+        // A state that lands after the welcome was printed is still said, and once.
+        rig.app.update = UpdateState::Available {
+            version: "v0.4.1".into(),
+        };
+        let available = rig.render();
+        assert_eq!(available.matches("is available").count(), 1, "{available}");
+        assert!(
+            available.contains("Fontaine v0.4.1 is available. Type /update to install it."),
+            "{available}"
+        );
+        let again = rig.render();
+        assert!(!again.contains("is available"), "{again}");
+
+        rig.app.update = UpdateState::Installed {
+            version: "v0.4.1".into(),
+        };
+        let installed = rig.render();
+        assert!(
+            installed.contains("Fontaine updated to v0.4.1. Restart Fontaine to use it."),
+            "{installed}"
+        );
+        assert!(!installed.contains("is available"), "{installed}");
+
+        // Back to `Idle` is silent.
+        rig.app.update = UpdateState::Idle;
+        let idle = rig.render();
+        assert!(!idle.contains("Fontaine updated"), "{idle}");
+        assert!(!idle.contains("Updating Fontaine"), "{idle}");
     }
 
     fn strings(lines: &[&str]) -> Vec<String> {

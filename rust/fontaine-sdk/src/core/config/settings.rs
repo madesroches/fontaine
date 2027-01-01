@@ -983,6 +983,7 @@ pub struct PluginsSection {
 #[serde(deny_unknown_fields)]
 pub struct UpdatesSection {
     pub auto_update: Option<bool>,
+    pub check: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]

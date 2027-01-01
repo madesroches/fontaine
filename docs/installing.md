@@ -217,14 +217,39 @@ nothing is written.
 | 4 | The release pointer (`latest.json` or `latest-dev.json`), or the download, could not be fetched or is invalid; retrying may help |
 | 5 | The download failed verification (missing or bad signature, wrong channel, file or version, or an archive larger than expected) |
 
+### Updating from the terminal UI
+
+[`/update`](tui.md#commands) runs the same verified update without leaving the session, and
+[`/update --rollback`](tui.md#commands) restores the previous build. The notice it reports is the
+same line `fontaine update` prints, with where the build takes effect:
+
+- `updated to 0.2.0 — restart to use it` once the new build is on disk; the next launch runs it.
+- `v0.4.1 staged — it installs when you quit Fontaine` on Windows, where a running `fontaine.exe`
+cannot be replaced: the verified archive is staged and a helper swaps it in once the last Fontaine
+process from the install exits.
+- `already up to date (0.2.0, release channel)` when nothing is newer, or the build was rolled back
+from.
+- A warning with the failure's error chain for anything that went wrong; an install that cannot
+update itself gets the installer command to use instead.
+
+While `/update` runs, the [welcome screen's](tui.md#the-welcome-screen) update row says `updating…`,
+and the row then shows the result until `/update --rollback` succeeds. `/update` works with
+`[updates] check = false` too.
+
 ### Automatic updates
 
 By default an install made by one of the installers updates itself, with no command and no prompt.
 When the terminal UI starts, a background pass, at most once a day, looks for a newer build on the
 install's channel, downloads it, verifies it exactly as `fontaine update` does and makes it the
 binary the next launch runs. The next start shows one `Fontaine updated to vX.Y.Z` notice. Running
-sessions are not interrupted. Set `[updates] auto_update = false` in the user settings to turn it
-off (see [`[updates]`](configuration.md#updates)); `fontaine update` keeps working.
+sessions are not interrupted.
+
+Two user-scope keys under [`[updates]`](configuration.md#updates) decide what the pass does:
+`check` turns the daily look-up on or off, and `auto_update` decides whether what it finds is
+installed. The default is both on. With `auto_update = false` the pass still asks the release
+pointer and says a newer build is published on the welcome screen's update row, and leaves the
+install to you with `/update`; with `check = false` nothing is looked up or installed in the
+background, and `fontaine update` and `/update` keep working.
 
 - It is silent for every install that cannot update itself (a `cargo install` build, a package
   manager, a container, a moved binary, no receipt), for `fontaine -p` and for `fontaine send`.

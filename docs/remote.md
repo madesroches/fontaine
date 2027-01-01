@@ -217,6 +217,10 @@ The mirrored status also carries the host's computer name, the session's primary
 a line from its first prompt since the last `/clear`, for the device to name the session by; a device
 that pairs with several hosts uses them to tell the hosts apart.
 
+The mirror carries no update state, so a device's welcome has no update row and
+[`/update`](#what-stays-at-the-host) is refused there: the host's own binary is its host's to
+replace.
+
 The session snapshot carries the project's GitHub repository (`owner/repo`) when its `origin` remote
 is on github.com, so a device can resolve a bare `#123` in prose.
 
@@ -301,6 +305,7 @@ command is refused until it is classified.
 | `/guardian-disable`, `/guardian-enable` | Security invariant: a device never switches the guardian or the floor |
 | every `/remote` subcommand, `/remote-control-session`, `/remote-control-project` | A device must not authorize or revoke devices |
 | `/afk` | Its report and review are decisions for whoever is at the host (the mode itself is a device's to set) |
+| `/update` | A device never replaces the host's own binary |
 
 **About the device's own terminal**, which a client runs locally:
 

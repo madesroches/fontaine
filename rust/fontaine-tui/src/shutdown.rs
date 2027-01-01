@@ -52,6 +52,9 @@ pub struct DriveOptions {
     /// How long a newly opened prompt ignores answer keys. Production keeps the default; tests
     /// shorten it. Values above the default are not supported.
     pub answer_grace: Duration,
+    /// The updater `/update` runs and the welcome block reads. `None` where nothing can update
+    /// this process: tests, headless runs and a device mirror.
+    pub update: Option<crate::Updater>,
     /// Called right before the idle loop parks, after it has checked everything it would start
     /// on its own. Tests count passes with it; production leaves it `None`.
     pub on_park: Option<Box<dyn FnMut()>>,
@@ -71,6 +74,7 @@ impl Default for DriveOptions {
             suspend: crate::no_suspend(),
             answer_grace: crate::confirm_prompt::ANSWER_GRACE,
             on_park: None,
+            update: None,
         }
     }
 }

@@ -10,12 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fontaine_sdk::core::file_lock;
 use fontaine_sdk::core::notice::Notice;
 use fontaine_sdk::tools::error_chain::chain;
+use fontaine_tui::UpdateState;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::helper::{self, HelperArgs, Manifest};
 use super::receipt::{self, InstallInfo};
 use super::release_index::{self, Build};
-use super::{Outcome, Params, Prepare, PrepareOpts, Prepared, UpdateError, WORK_PREFIX};
+use super::{Check, Outcome, Params, Prepare, PrepareOpts, Prepared, UpdateError, WORK_PREFIX};
 use crate::release_signature::Channel;
 use crate::stamp::{stamp_due, write_stamp};
 
@@ -33,15 +34,16 @@ const STALE_WORK: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether the background pass starts at all. `-p`, `fontaine send` and the other
 /// non-interactive surfaces never do, and neither does an install that no receipt describes
-/// (a package manager, `cargo install`, a container or a moved binary).
+/// (a package manager, `cargo install`, a container or a moved binary). `check` is the
+/// `[updates] check` setting: whether the passive look-up runs at all.
 pub fn should_start(
     headless: bool,
-    auto_update: bool,
+    check: bool,
     receipt_path: Option<&Path>,
     current_exe: Option<&Path>,
 ) -> bool {
     !headless
-        && auto_update
+        && check
         && matches!(
             (receipt_path, current_exe),
             (Some(receipt_path), Some(exe)) if receipt::locate(receipt_path, exe).is_ok()
@@ -49,11 +51,13 @@ pub fn should_start(
 }
 
 /// How a pass applies a verified build. Windows cannot replace the running executable, so it
-/// stages the build for a helper that swaps once nothing runs from the target.
+/// stages the build for a helper that swaps once nothing runs from the target. `Check` asks the
+/// release pointer what is published and downloads nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Install,
     Stage,
+    Check,
 }
 
 impl Mode {
@@ -321,6 +325,9 @@ pub struct Pass<'a> {
     pub mode: Mode,
     /// Starts the Windows helper; injected so the hand-off runs on every OS without one.
     pub launcher: &'a dyn Fn(&HelperArgs) -> std::io::Result<()>,
+    /// Publishes what the pass learned to the interface: an available build, an installed one
+    /// or a staged one. `None` in a pass nothing watches.
+    pub progress: Option<&'a dyn Fn(UpdateState)>,
 }
 
 impl Pass<'_> {
@@ -358,6 +365,10 @@ impl Pass<'_> {
                 "the update stamp was not written, so the next start checks again",
                 &e,
             ));
+        }
+        if self.mode == Mode::Check {
+            self.check(client, params, &info, &mut notices).await;
+            return notices;
         }
 
         let skip = read_skip(self.data_dir, info.channel);
@@ -399,9 +410,52 @@ impl Pass<'_> {
             Ok(Prepare::Ready(prepared)) => match self.mode {
                 Mode::Install => self.install_now(*prepared, subject, &mut notices),
                 Mode::Stage => self.stage(&prepared, &info, subject, &mut notices),
+                Mode::Check => {}
             },
         }
         notices
+    }
+
+    /// A check-only pass: what the pointer answers, logged and published, with nothing fetched.
+    /// A failure is never recorded for the next launch, since nothing was attempted.
+    async fn check(
+        &self,
+        client: &reqwest::Client,
+        params: &Params<'_>,
+        info: &InstallInfo,
+        notices: &mut Vec<Notice>,
+    ) {
+        let skip = read_skip(self.data_dir, info.channel);
+        let subject = Subject {
+            channel: info.channel,
+            installed: &info.version,
+            candidate: None,
+        };
+        match super::check(client, params, skip.as_ref()).await {
+            Ok(Check::Available { tag, version, .. }) => {
+                self.log(
+                    Subject {
+                        candidate: Some(&tag),
+                        ..subject
+                    },
+                    "available",
+                    None,
+                    notices,
+                );
+                self.publish(UpdateState::Available { version });
+            }
+            Ok(Check::UpToDate { .. }) => self.log(subject, "up-to-date", None, notices),
+            // A pass for an install that stopped matching its receipt has nothing to say.
+            Err(UpdateError::NotSelfUpdatable { .. }) => {}
+            // A check downloads nothing, so a network failure is the only other error it answers.
+            Err(e) => self.log(subject, "network-error", Some(&chain(&e)), notices),
+        }
+    }
+
+    fn publish(&self, state: UpdateState) {
+        if let Some(progress) = self.progress {
+            progress(state);
+        }
     }
 
     fn warn(&self, what: &str, e: &(dyn std::error::Error + 'static)) -> Notice {
@@ -435,25 +489,27 @@ impl Pass<'_> {
     fn install_now(&self, prepared: Prepared, subject: Subject<'_>, notices: &mut Vec<Notice>) {
         match super::install(prepared) {
             Ok(Outcome::Updated {
-                receipt_warning: None,
+                receipt_warning,
                 channel,
                 from,
                 to,
             }) => {
-                let marker = Marker { from, to, channel };
-                if let Err(e) = write_marker(self.data_dir, &marker) {
-                    notices.push(self.warn("the update notice could not be saved", &e));
+                // The binary changed either way; only the receipt rewrite can have failed.
+                self.publish(UpdateState::Installed {
+                    version: super::short_version(channel, &to),
+                });
+                if let Some(why) = receipt_warning {
+                    let reason = format!(
+                        "the binary was replaced but the install receipt was not updated: {why}"
+                    );
+                    self.fail(subject, "receipt-failed", &reason, notices);
+                } else {
+                    let marker = Marker { from, to, channel };
+                    if let Err(e) = write_marker(self.data_dir, &marker) {
+                        notices.push(self.warn("the update notice could not be saved", &e));
+                    }
+                    self.log(subject, "updated", None, notices);
                 }
-                self.log(subject, "updated", None, notices);
-            }
-            Ok(Outcome::Updated {
-                receipt_warning: Some(why),
-                ..
-            }) => {
-                let reason = format!(
-                    "the binary was replaced but the install receipt was not updated: {why}"
-                );
-                self.fail(subject, "receipt-failed", &reason, notices);
             }
             Ok(Outcome::UpToDate { .. }) => self.log(subject, "up-to-date", None, notices),
             Err(e @ UpdateError::Verify(_)) => {
@@ -480,7 +536,11 @@ impl Pass<'_> {
             return;
         }
         self.log(subject, "staged", None, notices);
-        self.launch(info, notices);
+        if self.launch(info, notices) {
+            self.publish(UpdateState::Staged {
+                version: super::short_version(info.channel, &prepared.verified.version),
+            });
+        }
     }
 
     /// Whether the helper is running (started now or already).
@@ -538,13 +598,17 @@ fn manifest_is_newer(info: &InstallInfo, manifest: &Manifest) -> Option<bool> {
 }
 
 /// Starts the pass on its own thread, as the plugin pass does: a tokio runtime waits for blocking
-/// tasks when it drops, and the process must not wait for a slow network on exit.
+/// tasks when it drops, and the process must not wait for a slow network on exit. `sink` is where
+/// the pass publishes what it learned: the shell's own publish, so a check cannot land over a
+/// running or finished `/update`.
 pub(crate) fn spawn(
     data_dir: PathBuf,
     receipt_path: PathBuf,
     current_exe: PathBuf,
     network: fontaine_sdk::tools::tls::LoadedNetwork,
+    mode: Mode,
     notices: UnboundedSender<Notice>,
+    sink: Box<dyn Fn(UpdateState) + Send + Sync>,
 ) {
     let sender = notices.clone();
     let started = std::thread::Builder::new()
@@ -583,8 +647,9 @@ pub(crate) fn spawn(
             let pass = Pass {
                 data_dir: &data_dir,
                 now: SystemTime::now(),
-                mode: Mode::native(),
+                mode,
                 launcher: &helper::launch,
+                progress: Some(&*sink),
             };
             for notice in runtime.block_on(pass.run(&client, &params)) {
                 let _ = notices.send(notice);

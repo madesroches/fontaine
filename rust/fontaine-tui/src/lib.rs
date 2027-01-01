@@ -61,6 +61,7 @@ pub mod transcript;
 pub mod transcript_view;
 pub mod trust_prompt;
 mod ui;
+mod updates;
 pub mod url_elicitation;
 pub mod usage_prompt;
 pub mod view;
@@ -97,6 +98,7 @@ pub use app::{Action, App, Input};
 pub use commands::{Command, MenuEntry, builtin_menu, parse_command};
 pub use denials::UnavailableAnswer;
 pub use shutdown::{DriveOptions, ExitWatchdog, FINAL_SHUTDOWN_BUDGET};
+pub use updates::{UpdateState, Updater};
 
 use accounts_screen::AccountsKey;
 use model_picker::PickerPurpose;
@@ -404,6 +406,12 @@ struct Ui<R> {
     /// Sees each published change of the session's activity, so the status line is redrawn when
     /// a job or agent ends while the loop is parked.
     activity: tokio::sync::watch::Receiver<fontaine_sdk::core::activity::SessionActivity>,
+    /// The updater the shell handed the session, which `/update` starts and the welcome block
+    /// reads; `None` where nothing can update this process.
+    update: Option<Updater>,
+    /// Sees each published change of the update state, so a check or a finished `/update` on the
+    /// shell's thread redraws the frame with no key press.
+    update_rx: Option<tokio::sync::watch::Receiver<UpdateState>>,
     input: UnboundedReceiver<Input>,
     prompts: UnboundedReceiver<Prompt>,
     /// What every subagent run does, for the agents' own transcripts.
@@ -506,6 +514,7 @@ pub async fn drive(
         suspend,
         answer_grace,
         on_park,
+        update,
     } = options;
     let (tx, prompts) = unbounded_channel();
     let feed_tx = tx.clone();
@@ -590,6 +599,8 @@ pub async fn drive(
         hook_notifier: notify::Notifier::new(fontaine_sdk::core::config::NotifyMethod::Off),
         afk_stops: runtime.state.afk.stop_signal(),
         activity: runtime.activity(),
+        update_rx: update.as_ref().map(Updater::subscribe),
+        update,
         app: App::new(mode, model),
         input,
         prompts,
@@ -937,6 +948,7 @@ pub async fn run(
     screen_reader: Option<accessibility::Source>,
     notices: Notices,
     remote: bool,
+    updates: Option<Updater>,
 ) -> Result<RunOutcome, RuntimeError> {
     enable_raw_mode().map_err(|e| RuntimeError::caused("could not start the terminal UI", e))?;
     console::claim_input();
@@ -1064,6 +1076,7 @@ pub async fn run(
             remote_pairing_timeout: fontaine_remote::PAIRING_TIMEOUT,
             answer_grace: confirm_prompt::ANSWER_GRACE,
             on_park: None,
+            update: updates,
         },
     )
     .await;

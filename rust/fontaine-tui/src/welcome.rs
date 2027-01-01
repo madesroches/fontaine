@@ -9,6 +9,7 @@ use crate::app::App;
 use crate::commands::BUILTINS;
 use crate::text::clip;
 use crate::theme::Glyphs;
+use crate::updates::UpdateState;
 
 /// The README's one-line description of Fontaine.
 const TAGLINE: &str = "A coding agent you can walk away from.";
@@ -120,6 +121,8 @@ type Piece = (String, Style);
 struct Slots {
     /// The nib row the tagline shares, when the tier draws it.
     tagline: Option<usize>,
+    /// The nib row the update row is drawn on, when there is one.
+    update: usize,
     /// The first nib row a hint is drawn on.
     hints: usize,
     /// Whether the hints are laid out in the two-column form.
@@ -128,18 +131,21 @@ struct Slots {
 
 const FULL_ONE_COLUMN: Slots = Slots {
     tagline: Some(3),
+    update: 4,
     hints: 5,
     two_columns: false,
 };
 
 const FULL_TWO_COLUMN: Slots = Slots {
     tagline: Some(3),
+    update: 4,
     hints: 5,
     two_columns: true,
 };
 
 const NARROW: Slots = Slots {
     tagline: None,
+    update: 3,
     hints: 4,
     two_columns: false,
 };
@@ -281,6 +287,10 @@ fn nib_rows(app: &App, shown: &[&'static Hint], width: usize, slots: Slots) -> V
             text.push((version(), dim));
         } else if slots.tagline == Some(i) {
             text.push((TAGLINE.to_string(), dim));
+        } else if i == slots.update {
+            if let Some(pieces) = update_pieces(app, keys, accent, dim) {
+                text.extend(pieces);
+            }
         } else if let Some(k) = i.checked_sub(slots.hints) {
             if let Some(hint) = first.get(k) {
                 hint_pieces(&mut text, hint, keys, column, accent, dim);
@@ -323,6 +333,11 @@ fn compact_rows(app: &App, shown: &[&'static Hint], width: usize) -> Vec<Line<'s
     let accent = Style::default().fg(app.theme.accent);
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut second = vec![("  ".to_string(), Style::default())];
+    match update_pieces(app, key_column(shown), accent, dim) {
+        Some(pieces) => second.extend(pieces),
+        None => second.push((TAGLINE.to_string(), dim)),
+    }
     vec![
         line(
             vec![
@@ -333,16 +348,34 @@ fn compact_rows(app: &App, shown: &[&'static Hint], width: usize) -> Vec<Line<'s
             ],
             width,
         ),
-        line(
-            vec![
-                ("  ".to_string(), Style::default()),
-                (TAGLINE.to_string(), dim),
-            ],
-            width,
-        ),
+        line(second, width),
         Line::default(),
         line(compact_hint_pieces(shown, width, accent, dim), width),
     ]
+}
+
+/// The update row's pieces: an available build keeps the `/update` key in the hint column so
+/// `install …` lines up with the descriptions, and the other states are one dim run. `None` when
+/// there is nothing to show.
+fn update_pieces(app: &App, keys: usize, accent: Style, dim: Style) -> Option<Vec<Piece>> {
+    const KEY: &str = "/update";
+    match &app.update {
+        UpdateState::Idle => None,
+        UpdateState::Available { version } => Some(vec![
+            (KEY.to_string(), accent),
+            (" ".repeat(keys.saturating_sub(KEY.chars().count())), dim),
+            (format!("install {version}"), dim),
+        ]),
+        UpdateState::Updating => Some(vec![("updating…".to_string(), dim)]),
+        UpdateState::Installed { version } => Some(vec![(
+            format!("updated to {version} · restart to use it"),
+            dim,
+        )]),
+        UpdateState::Staged { version } => Some(vec![(
+            format!("{version} staged · installs when you quit"),
+            dim,
+        )]),
+    }
 }
 
 /// The compact tier's one hint row: whole trailing clauses, with their separators, are dropped
@@ -694,6 +727,181 @@ mod tests {
         assert_eq!(reserved(44, 20), COMPACT_ROWS);
         assert_eq!(reserved(80, 2), 2);
         assert_eq!(reserved(80, 0), 0);
+    }
+
+    fn with_update(state: UpdateState) -> App {
+        let mut app = app();
+        app.update = state;
+        app
+    }
+
+    fn available() -> UpdateState {
+        UpdateState::Available {
+            version: "v0.4.1".into(),
+        }
+    }
+
+    #[test]
+    fn an_available_build_is_drawn_on_the_full_rows_free_line() {
+        let app = with_update(available());
+        let rows = texts(&lines(&app, 80, 20));
+        assert_eq!(rows.len(), NIB_ROWS, "{rows:?}");
+        assert!(rows[2].contains("fontaine"), "{:?}", rows[2]);
+        assert!(
+            rows[3].contains("A coding agent you can walk away from."),
+            "{:?}",
+            rows[3]
+        );
+        assert!(rows[4].contains("/update  install v0.4.1"), "{:?}", rows[4]);
+        assert!(
+            rows[5].contains("/        commands & skills"),
+            "{:?}",
+            rows[5]
+        );
+        assert!(rows.iter().all(|row| row.chars().count() <= 80), "{rows:?}");
+    }
+
+    #[test]
+    fn the_narrow_tier_draws_the_update_row_where_the_tagline_would_be() {
+        let app = with_update(available());
+        let rows = texts(&lines(&app, 56, 14));
+        assert!(rows[3].contains("/update  install v0.4.1"), "{:?}", rows[3]);
+        assert!(
+            rows.iter().all(|row| !row.contains("A coding agent")),
+            "{rows:?}"
+        );
+        for (row, hint) in rows[4..9].iter().zip(HINTS.iter()) {
+            assert!(
+                row.contains(hint.description),
+                "{row:?} should carry {}",
+                hint.key
+            );
+        }
+        assert!(rows.iter().all(|row| row.chars().count() <= 56), "{rows:?}");
+    }
+
+    #[test]
+    fn the_compact_tier_draws_the_update_row_in_place_of_the_tagline() {
+        let app = with_update(available());
+        let rows = texts(&lines(&app, 80, 8));
+        assert_eq!(rows.len(), COMPACT_ROWS);
+        assert!(rows[0].contains("fontaine"), "{:?}", rows[0]);
+        assert_eq!(rows[1], "  /update  install v0.4.1");
+        assert!(
+            rows.iter().all(|row| !row.contains("A coding agent")),
+            "{rows:?}"
+        );
+        assert!(rows[3].contains("/ commands"), "{:?}", rows[3]);
+    }
+
+    #[test]
+    fn an_idle_update_leaves_every_row_as_it_was() {
+        let app = app();
+        for (width, height) in [(80, 20), (56, 14), (80, 8), (40, 20)] {
+            let rows = texts(&lines(&app, width, height));
+            assert!(
+                rows.iter().all(|row| !row.contains("/update")),
+                "{width}x{height}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_other_update_state_draws_its_own_line() {
+        let cases = [
+            (UpdateState::Updating, "updating…"),
+            (
+                UpdateState::Installed {
+                    version: "v0.4.1".into(),
+                },
+                "updated to v0.4.1 · restart to use it",
+            ),
+            (
+                UpdateState::Staged {
+                    version: "v0.4.1".into(),
+                },
+                "v0.4.1 staged · installs when you quit",
+            ),
+        ];
+        for (state, expected) in cases {
+            let app = with_update(state.clone());
+            let rows = texts(&lines(&app, 80, 20));
+            assert!(rows[4].contains(expected), "{state:?}: {:?}", rows[4]);
+            assert!(rows[3].contains("A coding agent"), "{state:?}");
+            assert!(rows[5].contains("commands & skills"), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_update_row_puts_the_key_in_the_accent_colour_and_the_rest_dim() {
+        let app = with_update(available());
+        let accent = Style::default().fg(app.theme.accent);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let rows = lines(&app, 80, 20);
+        assert_eq!(style_of(&rows[4], "/update"), accent);
+        let description = rows[4]
+            .spans
+            .iter()
+            .find(|s| s.content.contains("install v0.4.1"))
+            .expect("the description");
+        assert_eq!(description.style, dim);
+
+        for state in [
+            UpdateState::Updating,
+            UpdateState::Installed {
+                version: "v0.4.1".into(),
+            },
+            UpdateState::Staged {
+                version: "v0.4.1".into(),
+            },
+        ] {
+            let rows = lines(&with_update(state.clone()), 80, 20);
+            let row = &rows[4];
+            assert!(
+                row.spans[1..].iter().all(|s| s.style == dim),
+                "{state:?}: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_update_row_is_clipped_with_an_ellipsis_and_never_exceeds_the_width() {
+        for state in [
+            UpdateState::Installed {
+                version: "v0.4.1".into(),
+            },
+            UpdateState::Staged {
+                version: "v0.4.1".into(),
+            },
+        ] {
+            let rows = texts(&lines(&with_update(state.clone()), 45, 20));
+            assert!(rows[3].ends_with('…'), "{state:?}: {:?}", rows[3]);
+            assert!(rows[3].chars().count() <= 45, "{state:?}: {:?}", rows[3]);
+        }
+        // The 42-column available row is whole at 45 columns.
+        let available = with_update(available());
+        let rows = texts(&lines(&available, 45, 20));
+        assert!(rows[3].ends_with("install v0.4.1"), "{:?}", rows[3]);
+        assert!(!rows[3].contains('…'), "{:?}", rows[3]);
+        assert_eq!(rows[3].chars().count(), 42);
+
+        // In a compact frame it is 25 columns wide, so it clips below that.
+        let whole = texts(&lines(&available, 25, 8));
+        assert_eq!(whole[1], "  /update  install v0.4.1");
+        let clipped = texts(&lines(&available, 24, 8));
+        assert_eq!(clipped[1].chars().count(), 24);
+        assert!(clipped[1].ends_with('…'), "{:?}", clipped[1]);
+    }
+
+    #[test]
+    fn the_update_row_hides_with_the_welcome() {
+        let mut app = with_update(available());
+        app.view(Some("agent-1".into()));
+        assert!(lines(&app, 80, 20).is_empty());
+        app.view(None);
+        app.transcript
+            .on_event(SessionEvent::AssistantDelta("hi".into()));
+        assert!(lines(&app, 80, 20).is_empty());
     }
 
     #[test]

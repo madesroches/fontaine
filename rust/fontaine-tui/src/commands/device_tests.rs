@@ -57,6 +57,9 @@ fn the_device_gate_classifies_every_command_form() {
         "/afk",
         "/afk review",
         "/afk report",
+        "/update",
+        "/update --rollback",
+        "/update x",
     ] {
         assert_eq!(kind(line), Some("host"), "{line}");
     }

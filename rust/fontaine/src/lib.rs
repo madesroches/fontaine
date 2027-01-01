@@ -28,7 +28,7 @@ pub const VERSION: &str = env!("FONTAINE_VERSION");
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -671,7 +671,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     if headless.is_none() && config.plugins.auto_update {
         plugin_auto_update::spawn(dirs.clone(), shared_env(&host), plugin_notices.clone());
     }
-    start_self_update(&config, &dirs, &host, headless.is_some(), &plugin_notices);
+    let update = start_self_update(&config, &dirs, &host, headless.is_some(), &plugin_notices);
 
     let export = telemetry::install(
         sink.as_ref(),
@@ -699,6 +699,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             screen_reader,
             ax_warnings,
             plugin_feed,
+            update,
         },
         export,
         &dirs,
@@ -720,6 +721,8 @@ struct SessionStart {
     screen_reader: Option<accessibility::Source>,
     ax_warnings: Vec<Notice>,
     plugin_feed: fontaine_tui::NoticeFeed,
+    /// The updater `/update` runs and the welcome block reads; `None` for a headless run.
+    update: Option<fontaine_tui::Updater>,
 }
 
 fn session_loop(
@@ -741,6 +744,7 @@ fn session_loop(
         screen_reader,
         mut ax_warnings,
         plugin_feed,
+        update,
     } = start;
     // Declared outside the runtime's scope and the loop: the watchdog of a final quit must
     // outlive the session span, the scratch directory and the runtime's drop, and only
@@ -774,6 +778,7 @@ fn session_loop(
                                 startup: std::mem::take(&mut ax_warnings),
                                 feed: Some(plugin_feed.clone()),
                             },
+                            update.clone(),
                             &mut watchdog,
                         )
                         .await
@@ -1040,51 +1045,83 @@ fn usage_failure(e: &EmbedError) -> u8 {
     e.exit_code()
 }
 
-/// Tells the user how the last background update went, then starts this run's pass. Both stay
-/// silent for an install no receipt describes.
+/// Builds the updater the terminal UI offers as `/update`, tells the user how the last background
+/// update went and, when the install opts in, starts this run's pass. `None` for a headless run,
+/// which has no interface to update from.
 fn start_self_update(
     config: &Config,
     dirs: &Dirs,
     host: &Host,
     headless: bool,
     notices: &tokio::sync::mpsc::UnboundedSender<Notice>,
-) {
+) -> Option<fontaine_tui::Updater> {
+    if headless {
+        return None;
+    }
     let receipt_path = update::receipt::receipt_path(&*host.env);
     let current_exe = std::env::current_exe().ok();
-    if !update::auto::should_start(
-        headless,
-        config.updates.auto_update,
+    Some(start_update(
+        config,
+        dirs,
         receipt_path.as_deref(),
         current_exe.as_deref(),
-    ) {
-        return;
-    }
-    let (Some(receipt_path), Some(current_exe)) = (receipt_path, current_exe) else {
-        return;
-    };
-    for notice in update::auto::startup_notices(&receipt_path, &current_exe, &dirs.data) {
-        let _ = notices.send(notice);
-    }
-    match config.loaded_network(None) {
-        Ok(network) => {
-            update::auto::spawn(
-                dirs.data.clone(),
-                receipt_path,
-                current_exe,
-                network,
-                notices.clone(),
-            );
-        }
-        Err(e) => {
-            let _ = notices.send(Notice::warning(
-                format!(
-                    "automatic update did not start: {}",
-                    fontaine_sdk::tools::error_chain::chain(&e)
-                ),
-                None,
-            ));
+        notices,
+    ))
+}
+
+/// [`start_self_update`] for an install the caller captured, so a test can drive it with a
+/// receipt install that is not the running executable. `receipt_path` and `current_exe` are each
+/// `None` when startup captured none.
+fn start_update(
+    config: &Config,
+    dirs: &Dirs,
+    receipt_path: Option<&Path>,
+    current_exe: Option<&Path>,
+    notices: &tokio::sync::mpsc::UnboundedSender<Notice>,
+) -> fontaine_tui::Updater {
+    // Outside the opt-in: a swap that completed while checks were off is still announced by its
+    // marker, and a pending failure still reaches the user.
+    if let (Some(receipt_path), Some(current_exe)) = (receipt_path, current_exe) {
+        for notice in update::auto::startup_notices(receipt_path, current_exe, &dirs.data) {
+            let _ = notices.send(notice);
         }
     }
+    let (state, _) = tokio::sync::watch::channel(fontaine_tui::UpdateState::Idle);
+    // `/update` works even with the passive look-up off, so the updater always exists here.
+    let updater = update::tui::updater(state, config, dirs, receipt_path, current_exe, notices);
+    if update::auto::should_start(false, config.updates.check, receipt_path, current_exe)
+        && let (Some(receipt_path), Some(current_exe)) = (receipt_path, current_exe)
+    {
+        let mode = if config.updates.auto_update {
+            update::auto::Mode::native()
+        } else {
+            update::auto::Mode::Check
+        };
+        match config.loaded_network(None) {
+            Ok(network) => {
+                let publisher = updater.clone();
+                update::auto::spawn(
+                    dirs.data.clone(),
+                    receipt_path.to_path_buf(),
+                    current_exe.to_path_buf(),
+                    network,
+                    mode,
+                    notices.clone(),
+                    Box::new(move |state| publisher.publish_pass(state)),
+                );
+            }
+            Err(e) => {
+                let _ = notices.send(Notice::warning(
+                    format!(
+                        "automatic update did not start: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
+    updater
 }
 
 /// The environment, looked up live on every call: the Claude CLI adapter checks for conflicting
@@ -1200,6 +1237,7 @@ async fn run_interactive(
     host: &Host,
     screen_reader: Option<accessibility::Source>,
     notices: fontaine_tui::Notices,
+    update: Option<fontaine_tui::Updater>,
     watchdog: &mut Option<fontaine_tui::ExitWatchdog>,
 ) -> Outcome {
     let fontaine_tui::Notices {
@@ -1293,6 +1331,7 @@ async fn run_interactive(
         // starts without a ticket, and `--resume` never asks for one. A project binding is a
         // separate switch: it turns remote control on in every interactive session of its project.
         cli.remote && cli.resume.is_none() && !cli.continue_session && !cli.fork_session,
+        update,
     )
     .await
     {
@@ -1356,5 +1395,105 @@ mod tests {
         let stalled = std::future::pending::<Result<(), std::fmt::Error>>();
         let result = timeout(std::time::Duration::from_millis(10), stalled).await;
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod self_update_tests {
+    use super::*;
+    use crate::release_signature::Channel;
+    use crate::update::auto::{Failure, Marker, Subject};
+
+    #[test]
+    fn a_receipt_install_with_checks_off_still_gets_the_startup_notices_and_starts_no_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let prefix = root.join("install");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let name = if cfg!(windows) {
+            "fontaine.exe"
+        } else {
+            "fontaine"
+        };
+        let binary = prefix.join(name);
+        std::fs::write(&binary, b"binary").unwrap();
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let receipt = config_dir.join("fontaine-receipt.json");
+        std::fs::write(
+            &receipt,
+            serde_json::json!({
+                "binaries": [name],
+                "install_prefix": prefix,
+                "install_layout": "flat",
+                "version": "0.1.0-dev.3+aaaaaaa",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let data = root.join("data");
+        // A swap completed after the last launch, and an earlier failure was never shown.
+        let marker = Marker {
+            from: "0.1.0-dev.2+ccccccc".into(),
+            to: "0.1.0-dev.3+aaaaaaa".into(),
+            channel: Channel::Dev,
+        };
+        update::auto::write_marker(&data, &marker).unwrap();
+        update::auto::record_failure(
+            &data,
+            Subject {
+                channel: Channel::Dev,
+                installed: "0.1.0-dev.3+aaaaaaa",
+                candidate: Some("dev-4"),
+            },
+            &Failure::new("network-error", Some("dev-4"), "no route to the pointer"),
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            config_dir.join(config::USER_FILE),
+            "[updates]\ncheck = false\n",
+        )
+        .unwrap();
+        let env = |_: &str| None;
+        let config = config::load(&LoadParams {
+            launch_dir: &work,
+            config_dir: &config_dir,
+            data_dir: &data,
+            settings_file: None,
+            cli_rules: Default::default(),
+            env: &env,
+            email_credentials: true,
+        })
+        .unwrap();
+        assert!(!config.updates.check, "the user file turned the check off");
+        let dirs = Dirs {
+            config: config_dir.clone(),
+            data: data.clone(),
+        };
+        let (notices, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let updater = start_update(&config, &dirs, Some(&receipt), Some(&binary), &notices);
+
+        let mut sent = Vec::new();
+        while let Ok(notice) = rx.try_recv() {
+            sent.push(notice);
+        }
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|n| n.headline == "Fontaine updated to dev.3 (0.1.0-dev.3+aaaaaaa)"),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().any(|n| n.contains("no route to the pointer")),
+            "{sent:?}"
+        );
+        // No pass ran: no stamp, no lock and no network state was written.
+        assert!(!data.join(update::auto::STAMP_FILE).exists());
+        assert!(!data.join(update::auto::LOCK_FILE).exists());
+        assert_eq!(updater.state(), fontaine_tui::UpdateState::Idle);
     }
 }

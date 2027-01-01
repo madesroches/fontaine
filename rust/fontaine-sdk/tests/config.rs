@@ -3144,3 +3144,26 @@ fn self_update_defaults_on_and_only_the_user_file_turns_it_off() {
     let err = w.load_with_settings(&settings).unwrap_err();
     assert!(matches!(err, ConfigError::Scope { .. }), "{err}");
 }
+
+#[test]
+fn the_passive_update_check_defaults_on_and_only_the_user_file_turns_it_off() {
+    let w = World::new();
+    assert!(w.load().unwrap().updates.check);
+
+    w.user_file("[updates]\ncheck = false\n");
+    let config = w.load().unwrap();
+    assert!(!config.updates.check);
+    assert!(
+        config.updates.auto_update,
+        "the install switch is its own key"
+    );
+
+    for column in [Column::Project, Column::ProjectLocal, Column::Cli] {
+        let err =
+            parse_settings("[updates]\ncheck = false\n", Path::new("p.toml"), column).unwrap_err();
+        assert!(matches!(err, ConfigError::Scope { .. }), "{err}");
+    }
+    let settings = w.cli_file("[updates]\ncheck = false\n");
+    let err = w.load_with_settings(&settings).unwrap_err();
+    assert!(matches!(err, ConfigError::Scope { .. }), "{err}");
+}

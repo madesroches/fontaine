@@ -46,7 +46,7 @@ phone.
   `/denied`, `/accounts`, `/roles`, `/login`, `/logout`, `/model`, `/effort`, `/guardian-model` (a shortcut into `/roles`), `/guardian-disable`, `/guardian-enable`, `/auto-mode-setup`, `/add-dir`, `/output-style`, `/help`,
   `/status`, `/permissions`, `/mcp`, `/hooks`, `/skills`, `/plugins`, `/plugin`, `/reload-plugins`, `/copy`, `/memory`, `/init`,
   `/clear`, `/compact`, `/btw` (side questions), `/recap` (session report),
-  `/cost` and `/usage` (token usage and spend by source and by model), `/context`, `/config`, `/theme`, `/loop` and scheduled prompts, `/goal`, `/resume`, `/branch`,
+  `/cost` and `/usage` (token usage and spend by source and by model), `/context`, `/config`, `/theme`, `/update`, `/loop` and scheduled prompts, `/goal`, `/resume`, `/branch`,
   `/rename`, `/export` and `/rewind`, `/afk report`, the agents panel and the workspace trust prompt.
 - [Terminal setup](terminal.md): newline keys for each terminal, tmux, Option as Meta on macOS,
   colour themes and `NO_COLOR`, notifications for pending prompts, and screen-reader mode.

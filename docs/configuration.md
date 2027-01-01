@@ -150,7 +150,7 @@ without one is refused from project and project-local files. For those scopes:
 | `[statusline]` | no | no | no |
 | `[checkpoints]` keys | no | no | no |
 | `[plugins] auto_update` | no | no | no |
-| `[updates] auto_update` | no | no | no |
+| `[updates] auto_update`, `[updates] check` | no | no | no |
 | `[shell_preclassifier] allow_extra` | no | yes | yes |
 | Agent files `agents/*.md` | narrowing only | n/a | n/a |
 | `[[hooks.*]]` | yes, after workspace trust; `allow` ignored | yes, after workspace trust | yes |
@@ -1471,13 +1471,15 @@ auto_update = false
 
 | Key | Meaning | Default |
 |---|---|---|
-| `auto_update` | Whether an install made by a Fontaine installer replaces itself in the background when the terminal UI starts (see [Automatic updates](installing.md#automatic-updates)). Off disables the check and the install; `fontaine update` still works. Headless runs never auto-update. | `true` |
+| `check` | Whether the terminal UI's daily background pass looks for a newer build on this install's channel when the terminal UI starts (see [Automatic updates](installing.md#automatic-updates)). Off turns off every passive look-up and the automatic install with it; `fontaine update` and [`/update`](tui.md#commands) still work. Headless runs never look. | `true` |
+| `auto_update` | Whether what the pass finds is installed: with it off the pass only reports an available build on the [welcome screen](tui.md#the-welcome-screen)'s update row, leaving [`/update`](tui.md#commands) to you. Replacing the executable is its own switch, so it does not turn the check off. | `true` |
 
-Replacing the executable is not something a repository may switch, so only the user file can set it;
-a repository and `--settings` cannot.
+Replacing the executable and contacting the release pointer are not things a repository may switch, so
+only the user file can set either; a repository and `--settings` cannot.
 
 ```toml
 [updates]
+check = true
 auto_update = false
 ```
 
