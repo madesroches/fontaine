@@ -110,7 +110,9 @@ One row in the welcome block, from `App::update`:
 | `Staged { version }` | `v0.4.1 staged · installs when you quit` (dim) |
 
 `version` is a display label the updater formats — `dev.5` or `v0.4.1` — so no renderer parses a
-version string. Placement (no tier gains a row, so `reserved()` and every height gate are
+version string. The `Installed` row's label is that `short_version` label and carries the `v` of a
+release; the notice `/update` sends keeps the CLI's `Outcome::report()` spelling (`updated to
+0.4.1`, no `v`). Placement (no tier gains a row, so `reserved()` and every height gate are
 unchanged):
 
 - **Full**: row 4, the free nib row between the tagline (3) and the hints (5), starting at
@@ -418,11 +420,11 @@ needs no key press. `welcome::plain()` stays the two lines it is.
    and `current_exe` from its caller, which the CLI and the TUI job share.
 8. **`update/auto.rs`** — `Mode::Check`, the check branch, `Pass.progress` and its three
    publications, `should_start`'s new parameter, `spawn`'s mode and sink.
-9. **`update/tui.rs`** (new) — `updater`, the job thread, `report`, `report_rollback`; `lib.rs` —
-   `start_self_update` returns `Option<Updater>`, `startup_notices` moved ahead of the `should_start`
-   gate, `SessionStart`/`run_interactive`/`fontaine_tui::run` carry it.
-10. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check` and its `merged.rs` merge,
-    the scope rule, the catalog row.
+9. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check` and its `merged.rs` merge,
+   the scope rule, the catalog row.
+10. **`update/tui.rs`** (new) — `updater`, the job thread, `report`, `report_rollback`; `lib.rs` —
+    `start_self_update` returns `Option<Updater>`, `startup_notices` moved ahead of the
+    `should_start` gate, `SessionStart`/`run_interactive`/`fontaine_tui::run` carry it.
 11. **Docs and the master plan** — as listed under Documentation, including a dated line at the end
     of `### Build and release` in `tasks/fontaine_harness_plan.md`'s `## Decisions` that amends the
     2026-11-15 (#175) "`auto_update` opts out" line — `auto_update` now means "install it" and
@@ -556,7 +558,7 @@ Everything is reachable by unit or integration tests against fakes; no live netw
    `[updates] check = true` in the user settings, then start the installed binary the receipt names
    — `<prefix>/bin/fontaine`, not `cargo run`, whose `rust/target/release/fontaine` no receipt
    describes: the welcome shows `/update  install vX.Y.Z` within a second; type `/update`, watch
-   `updating…` replace it, then the notice `updated to vX.Y.Z — restart to use it`; quit and start
+   `updating…` replace it, then the notice `updated to X.Y.Z — restart to use it`; quit and start
    again and the welcome has no update row and `fontaine --version` reports the new build. (Needs a
    published release and a real installer install; the pointer, the download and the swap are
    covered by wiremock tests, the published release is not.)
@@ -579,3 +581,11 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 
 - Should `/update` offer to quit so a staged Windows update applies at once? The command says it
   installs when you quit; a confirmation that quits is a separate flow and is left out.
+- Whether to give the background pass and the `/update` job a rule for writing the same
+  `UpdateState` watch, and which rule: a `Mode::Check` pass that was already in flight can publish
+  `Available` after `/update` published `Updating` (or a finished `Installed`/`Staged`), flipping
+  the row back to `/update install …` mid-download and letting a second `/update` through — no
+  corruption, but the state machine cannot hold its own invariants. Proposed fix: either have
+  `Updater::publish` refuse to replace `Updating`/`Installed`/`Staged` with a background
+  `Available`, or have `Updater::start` keep a separate running flag, and write the chosen rule
+  into §2.
