@@ -121,7 +121,8 @@ unchanged):
   the row keeps the 2-space indent the name and tagline carry.
 
 A `Staged` or `Installed` row is news for the rest of the process, and it is shown for the rest of
-the process; a `/clear` does not clear it.
+the process — a `/clear` does not clear it — until a successful `/update --rollback` returns the
+row to `Idle`.
 
 ### 2. The state and the handle (`rust/fontaine-tui/src/updates.rs`, new)
 
@@ -150,6 +151,9 @@ impl Updater {
     /// What the welcome shows; read each draw, never blocks.
     pub fn state(&self) -> UpdateState;
     pub fn publish(&self, state: UpdateState);
+    /// A receiver for the loop to poll, so a publish from another thread wakes the idle and
+    /// mid-turn waits and the next frame shows it with no key press.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<UpdateState>;
     /// `/update`: publishes `Updating` and starts the job with `true` for `--rollback` and with
     /// the state `Updating` replaced, so the job can republish it when it has nothing newer to
     /// say. `false` when an update is already running.
@@ -170,12 +174,18 @@ Wiring:
 - `fontaine_tui::run` gains an `updates: Option<Updater>` parameter (one call site).
 - `Ui::draw` sets `self.app.update = self.update.as_ref().map_or(UpdateState::Idle, Updater::state)`
   next to `sync_usage`.
+- `Ui` holds the receiver `update_rx: Option<watch::Receiver<UpdateState>>` (`Updater::subscribe`
+  in `drive`), and the idle `select!` (`ui/mod.rs:948`) and the mid-turn one (`ui/turn.rs:1517`)
+  each gain an `Ok(()) = update_rx.changed()` arm beside `afk_stops.changed()` — pending when
+  there is no updater — so a state published on the updater's thread redraws the frame and the
+  linear output with no input event.
 
 ### 3. `/update` in the TUI
 
-- `commands.rs`: `Command::Update(Result<UpdateCommand, String>)` beside `Command::Remote(..)`;
-  `Command::UpdateCommand { pub rollback: bool }` parsed by `pub fn parse_update_command(argument:
-  &str) -> Result<UpdateCommand, String>` (bare, `--rollback`, anything else is the usage line).
+- `commands.rs`: `Command::Update(Result<UpdateCommand, String>)` beside `Command::Remote(..)`,
+  carrying `pub struct UpdateCommand { pub rollback: bool }` parsed by `pub fn
+  parse_update_command(argument: &str) -> Result<UpdateCommand, String>` (bare, `--rollback`,
+  anything else is the usage line).
   `name()` → `"update"`; `device_refused()` → `HostOnly("a device never replaces the host's own
   binary")`; `main_only()` → false (it is host-scoped, not conversation-scoped).
 - A `BUILTINS` row between `transcript` and `vim`:
@@ -209,8 +219,8 @@ pub enum Check {
 }
 
 /// The pointer's answer for this install, without downloading anything. `skip` is the
-/// `update-skip` record the background pass reads (`auto::read_skip`, widened to `pub(super)`),
-/// so a build the user rolled back from answers `UpToDate` as `prepare` does.
+/// `update-skip` record the background pass reads, so a build the user rolled back from answers
+/// `UpToDate` as `prepare` does.
 pub async fn check(
     client: &reqwest::Client,
     params: &Params<'_>,
@@ -256,8 +266,9 @@ injects one for the pass); production passes `helper::launch`, and `stage` is `c
 
 - `Mode` gains `Check`. `Pass::run` after the stamp and the lock, for `Mode::Check`: `super::check`
   with the same `read_skip` record the pass builds `PrepareOpts` from → publish `Available` (or
-  nothing) → log `"available"` / `"up-to-date"` / `"network-error"`, record a failure for anything
-  else, and return **without downloading**. `Mode::native()` is unchanged.
+  nothing) → log `"available"` / `"up-to-date"` / `"network-error"`, record a failure only for
+  `Verify`/`Install` (`NotSelfUpdatable` stays silent, as the pass's own arm does today), and
+  return **without downloading**. `Mode::native()` is unchanged.
 - `Pass` gains `progress: Option<&'a dyn Fn(UpdateState)>`; it publishes `Available` from a check,
   `Installed` from `install_now`'s successful `Updated`, and `Staged` from `stage` when the helper
   launched. `auto::spawn` takes the mode and a `Box<dyn Fn(UpdateState) + Send + Sync>` and hands
@@ -303,13 +314,17 @@ per outcome:
 `fn start_self_update(...) -> Option<fontaine_tui::Updater>`: `None` only for a headless run,
 otherwise the updater always exists (so `/update` works with `[updates] check = false` too), and
 the pass starts only when `should_start` says so, with `Mode::native()` when `auto_update` is on
-and `Mode::Check` otherwise. The updater travels in `SessionStart` → `run_interactive` →
-`fontaine_tui::run`, so one state survives a `/resume` chain.
+and `Mode::Check` otherwise. `update::auto::startup_notices` runs for every interactive launch,
+outside the `should_start` gate, so a swap that completed while `check = false` is still announced
+by its `update-applied.json` marker and a pending `update-state.json` failure still reaches the
+user. The updater travels in `SessionStart` → `run_interactive` → `fontaine_tui::run`, so one
+state survives a `/resume` chain.
 
 ### 5. `[updates] check`
 
 - `rust/fontaine-sdk/src/core/config/settings.rs`: `UpdatesSection { auto_update, check }`.
-- `merged.rs`: `Updates { auto_update: bool, check: bool }`, both `true`.
+- `merged.rs`: `Updates { auto_update: bool, check: bool }`, both `true`, with a `check` merge
+  beside `auto_update`'s (`s.updates.as_ref().and_then(|c| c.check)`).
 - `config_scope.rs`: `Rule::user_only("updates.check", UPDATES)` — replacing the executable is not
   something a repository may switch.
 - `config_catalog.rs`: a row beside `updates.auto_update`.
@@ -344,8 +359,8 @@ clips only in a compact frame below 25 columns. `reserved()` is untouched.
 `Linear` (`linear.rs`) gains `update_printed: UpdateState` (default `Idle`) and, right after the
 welcome block, prints the sentence whenever `app.update` differs from what it last printed — so a
 sentence still arrives when the state lands after the welcome was printed, as it does on a fresh
-conversation when the daily check answers a second in. `welcome::plain()` stays the two lines it
-is.
+conversation when the daily check answers a second in; the publish wakes the loop (§2), so it
+needs no key press. `welcome::plain()` stays the two lines it is.
 
 ### 8. What does not change
 
@@ -366,8 +381,8 @@ is.
 1. **`fontaine-tui/src/updates.rs`** — `UpdateState`, `plain()`, `Updater`; `mod updates;` and the
    re-exports in `lib.rs`.
 2. **`fontaine-tui` wiring** — `App::update` and its default in `App::new`; `DriveOptions::update`
-   and its `Default`; `drive`'s destructure and `Ui::update`; `Ui::draw`'s refresh; `run`'s new
-   parameter.
+   and its `Default`; `drive`'s destructure, `Ui::update` and `Ui::update_rx`; `Ui::draw`'s
+   refresh; the `update_rx` arm in the idle and mid-turn `select!`s; `run`'s new parameter.
 3. **`welcome.rs`** — `Slots::update`, `update_pieces`, the full/narrow row and the compact swap.
 4. **`linear.rs`** — the `update_printed` flag and the sentence.
 5. **`commands.rs`** — `UpdateCommand`, `parse_update_command`, `Command::Update`, `name()`,
@@ -377,14 +392,13 @@ is.
 7. **`update/mod.rs`** — `Check`, `check`, `short_version`, `Applied`, `apply_now`; lift the
    `run` prelude (network, client, receipt path, params) into a helper the CLI and the TUI job
    share.
-8. **`update/auto.rs`** — `Mode::Check`, the check branch, `read_skip` widened to `pub(super)`,
-   `Pass.progress` and its three publications, `should_start`'s new parameter, `spawn`'s mode and
-   sink.
+8. **`update/auto.rs`** — `Mode::Check`, the check branch, `Pass.progress` and its three
+   publications, `should_start`'s new parameter, `spawn`'s mode and sink.
 9. **`update/tui.rs`** (new) — `updater`, the job thread, `report`, `report_rollback`; `lib.rs` —
-   `start_self_update` returns `Option<Updater>`, `SessionStart`/`run_interactive`/`fontaine_tui::run`
-   carry it.
-10. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check`, the scope rule, the
-    catalog row.
+   `start_self_update` returns `Option<Updater>`, `startup_notices` moved ahead of the `should_start`
+   gate, `SessionStart`/`run_interactive`/`fontaine_tui::run` carry it.
+10. **`fontaine-sdk` config** — `UpdatesSection.check`, `Updates.check` and its `merged.rs` merge,
+    the scope rule, the catalog row.
 11. **Docs and the master plan** — as listed under Documentation, including a dated line at the end
     of `### Build and release` in `tasks/fontaine_harness_plan.md`'s `## Decisions` for the new key
     and the welcome row.
@@ -487,6 +501,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
 - `/update --rollback` runs the job with `rollback == true` and prints no `checking…` notice.
 - `/update x` prints the usage line and never runs the job; without an updater, `/update` prints
   the not-available notice.
+- a state published on the updater's watch from another thread — no key press, no other event —
+  reaches the rendered frame and the linear output, and the published notice lands in the
+  transcript.
 
 `rust/fontaine` tests:
 
@@ -496,6 +513,9 @@ Everything is reachable by unit or integration tests against fakes; no live netw
   failing pointer; `apply_now` with `stage = false` replaces the binary and reports
   `Applied::Outcome(Updated …)`, and with `stage = true` stages the archive for a recording launcher
   without touching the binary, and reports an `Install` error when the launcher fails.
+- `lib.rs` unit test: `start_self_update` with `[updates] check = false` on a receipt install still
+  sends the startup notices a completed swap's marker and a pending failure produce, and starts no
+  pass.
 - `tests/update_auto.rs`: a `Mode::Check` pass against a newer build downloads nothing, logs
   `available` and publishes `Available`; against the same build it logs `up-to-date` and publishes
   nothing; a `Mode::Install` pass publishes `Installed` and a `Mode::Stage` pass publishes `Staged`;
